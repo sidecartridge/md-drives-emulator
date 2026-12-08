@@ -659,8 +659,8 @@ exec_trapped_handler:
 .Dsetpath:
     move.l 8(a0),a4                      ; Address to the new GEMDOS path
 
-    detect_emulated_drive 0              ; Check if the drive is the emulated one. If not, exec_old_handler the code. 
-                                         ; Otherwise continue with the code
+    detect_emulated_drive_letter         ; A path naming a drive sets that drive's path: by its letter,
+                                         ; else the current drive's. If not ours, exec_old_handler
 
     ; This is the emulated drive, it's our moment!
     send_write_sync CMD_DSETPATH_CALL, 256    
