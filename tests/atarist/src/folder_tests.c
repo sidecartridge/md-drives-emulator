@@ -48,8 +48,9 @@ void test_delete_non_empty_folder() {
 }
 
 void test_rename_to_existing_folder() {
-  Dcreate("FOO");
-  Dcreate("BAR");
+  int foo = Dcreate("FOO");
+  int bar = Dcreate("BAR");
+  if (foo != 0 || bar != 0) print("Dcreate FOO: %d, BAR: %d\r\n", foo, bar);
   int result = Frename(0, "FOO", "BAR");
   assert_result("Rename folder to existing folder name should fail", result,
                 -36);

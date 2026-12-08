@@ -155,6 +155,36 @@ void test_search_keeps_the_current_drive(void) {
   }
 }
 
+// Dgetpath(buffer, 0) asks for the current drive's path, which is not the
+// GEMDRIVE drive's when another drive is current. The other drive here is one
+// that is not on the machine, so no disk is touched: GEMDOS answers EDRIVE
+// (-46) on TOS 1.04 to 2.06 and EmuTOS, EPTHNF (-34) on TOS 4.04.
+void test_getpath_of_another_current_drive(void) {
+  int gem_drive = Dgetdrv();
+  long map = Drvmap();
+  int absent = -1;
+  for (int d = 15; d >= 3 && absent < 0; d--)
+    if (!(map & (1L << d))) absent = d;
+  assert_result("A drive letter that is not on this machine", absent > 0,
+                TRUE);
+  if (absent < 0) return;
+
+  char path[80] = "UNTOUCHED";
+  Dsetdrv(absent);
+  int result = Dgetpath(path, 0);
+  int after = Dgetdrv();
+  Dsetdrv(gem_drive);
+  print("Dgetpath(0) with %c: current: %d \"%s\"\r\n", 'A' + absent, result,
+        path);
+
+  assert_result("Dgetpath(0) with a missing drive current", result,
+                tos_version() >= 0x0400 ? -34 : -46);
+  assert_result("Dgetpath(0) left the current drive alone", after, absent);
+
+  result = Dgetpath(path, 0);
+  assert_result("Dgetpath(0) with this drive current again", result, 0);
+}
+
 int run_workdir_tests(int presskey) {
   print("=== GEMDOS Workdir Test Suite ===\n\r");
 
@@ -173,6 +203,8 @@ int run_workdir_tests(int presskey) {
   test_relative_file_operations_in_current_directory();
   if (presskey) press_key("");
   test_search_keeps_the_current_drive();
+  if (presskey) press_key("");
+  test_getpath_of_another_current_drive();
   if (presskey) press_key("");
 
   print("=== All Workdir tests completed ===\n\r");

@@ -116,16 +116,23 @@ void state_restore(const BorrowedState* state, const char* who) {
 
 static void print_machine(void);
 
+/* The TOS version word, as $0104 for 1.04. The version word is at ROM+2, and
+   the ROM is at $FC0000 on a 192 KB machine or at $E00000 on a 256 KB one. The
+   reset vector at $4 points into it, so its high word says which: reading the
+   byte instead sees the $00 above the address and sends a 192 KB machine to
+   $E00000, which is not mapped there. This is the same test get_tos_version
+   makes in the cartridge firmware. Taken once, in supervisor mode, by
+   print_tos_version: $4 cannot be read from user mode. */
+static unsigned short tos_version_word = 0;
+
+unsigned short tos_version(void) { return tos_version_word; }
+
 void print_tos_version(void) {
-  /* Which TOS ran this, so a log says on its own where it comes from. The
-     version word is at ROM+2, and the ROM is at $FC0000 on a 192 KB machine or
-     at $E00000 on a 256 KB one. The reset vector at $4 points into it, so its
-     high word says which: reading the byte instead sees the $00 above the
-     address and sends a 192 KB machine to $E00000, which is not mapped there.
-     This is the same test get_tos_version makes in the cartridge firmware. */
+  /* Which TOS ran this, so a log says on its own where it comes from. */
   const unsigned short* rom = (*(const unsigned short*)0x4L == 0x00FC)
                                   ? (const unsigned short*)0xFC0002L
                                   : (const unsigned short*)0xE00002L;
+  tos_version_word = *rom;
   print("TOS %x.%02x, GEMDOS %x\r\n", *rom >> 8, *rom & 0xFF,
         (int)Sversion());
   print_machine();
