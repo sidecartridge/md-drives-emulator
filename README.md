@@ -12,8 +12,8 @@
 
 A [SidecarTridge Multi-device](https://sidecartridge.com) microfirmware that
 emulates **hard disks** (GEMDrive and ACSI), **floppy drives**, and a
-**real-time clock** on the Atari ST, STe, Mega ST, Mega STe, and Falcon (the TT has not
-been tested).
+**real-time clock** on the Atari ST, STe, Mega ST, Mega STe, and Falcon (the ACSI hard disk
+needs TOS 2.06 or earlier, or EmuTOS; the TT has not been tested).
 
 > Learn how to install and use it:
 > <https://docs.sidecartridge.com/sidecartridge-multidevice/microfirmwares/drives_emulator/>
