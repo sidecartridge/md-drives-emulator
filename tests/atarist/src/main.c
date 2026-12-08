@@ -64,6 +64,15 @@ static int run() {
   mega_ste_setup();
   print_clock("supervisor mode");
 
+  // The cartridge's setup screen sets bit 3 of conterm ($484) so that Bconin
+  // returns the shift keys; it must be clear again once TOS boots on, as TOS
+  // leaves it, or every key a program reads carries the shift state in its
+  // top byte and a game comparing the scancode's word misses its keys.
+  unsigned char conterm = *(volatile unsigned char *)0x484L;
+  print("conterm: $%02x\r\n", conterm);
+  assert_result("conterm's bit 3 is clear, as TOS leaves it",
+                (conterm & 0x08) == 0, TRUE);
+
   // Show the current drive
   print("Current drive: %c:\r\n", 'A' + Dgetdrv());
   char path[66];     /* GEMDOS path buffer; 64 + drive & NUL is safe */
