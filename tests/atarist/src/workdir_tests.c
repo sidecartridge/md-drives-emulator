@@ -155,6 +155,140 @@ void test_search_keeps_the_current_drive(void) {
   }
 }
 
+// Dgetpath(buffer, 0) asks for the current drive's path, which is not the
+// GEMDRIVE drive's when another drive is current. The other drive here is one
+// that is not on the machine, so no disk is touched: GEMDOS answers EDRIVE
+// (-46) on TOS 1.04 to 2.06 and EmuTOS, EPTHNF (-34) on TOS 4.04.
+void test_getpath_of_another_current_drive(void) {
+  int gem_drive = Dgetdrv();
+  long map = Drvmap();
+  int absent = -1;
+  for (int d = 15; d >= 3 && absent < 0; d--)
+    if (!(map & (1L << d))) absent = d;
+  assert_result("A drive letter that is not on this machine", absent > 0,
+                TRUE);
+  if (absent < 0) return;
+
+  char path[80] = "UNTOUCHED";
+  Dsetdrv(absent);
+  int result = Dgetpath(path, 0);
+  int after = Dgetdrv();
+  Dsetdrv(gem_drive);
+  print("Dgetpath(0) with %c: current: %d \"%s\"\r\n", 'A' + absent, result,
+        path);
+
+  assert_result("Dgetpath(0) with a missing drive current", result,
+                tos_version() >= 0x0400 ? -34 : -46);
+  assert_result("Dgetpath(0) left the current drive alone", after, absent);
+
+  result = Dgetpath(path, 0);
+  assert_result("Dgetpath(0) with this drive current again", result, 0);
+}
+
+// Whether the drive under test is TOS's own: TOS hands out handles from 6,
+// Hatari's GEMDOS drive from 64, GEMDRIVE from 16384.
+static int tos_own_drive(void) {
+  int handle = Fcreate("WHOSDRV.TMP", 0);
+  int own = (handle >= 0 && handle < 64);
+  if (handle >= 0) {
+    Fclose(handle);
+    Fdelete("WHOSDRV.TMP");
+  }
+  return own;
+}
+
+// Dsetpath with a drive in the path sets that drive's path, whichever drive
+// is current, and leaves the current drive's alone. GEMDRIVE routed it by the
+// current drive: with its drive current it took a path for another drive and
+// changed its own; with another drive current, a path for its drive went to
+// TOS. The other drive is one that is not on the machine, so no disk is
+// touched. TOS 1.04 to 2.06's own GEMDOS looks the folder up on the current
+// drive whatever the path names (its xchdir says so), where TOS 4 and EmuTOS
+// look on the drive named; GEMDRIVE does as they do on every TOS.
+void test_setpath_routed_by_drive_letter(void) {
+  int current_only =
+      tos_own_drive() && tos_version() < 0x0400 && !running_emutos();
+  int gem_drive = Dgetdrv();
+  long map = Drvmap();
+  int absent = -1;
+  for (int d = 15; d >= 3 && absent < 0; d--)
+    if (!(map & (1L << d))) absent = d;
+  assert_result("A drive letter that is not on this machine", absent > 0,
+                TRUE);
+  if (absent < 0) return;
+
+  char original[80] = {0};
+  char root[80] = {0};
+  char path[80];
+  char spec[24];
+  Dgetpath(original, 0);
+  Ddelete("\\SETPDIR");
+  assert_result("Create folder SETPDIR", Dcreate("\\SETPDIR"), 0);
+  Dsetpath("\\");
+  Dgetpath(root, 0);  // "" from TOS, "\" from GEMDRIVE
+
+  // This drive current, a path for the missing drive: refused (TOS 1.04 to
+  // 2.06 find the folder on this drive and accept it), and this drive's path
+  // is untouched.
+  sprintf(spec, "%c:\\SETPDIR", 'A' + absent);
+  int result = Dsetpath(spec);
+  print("Dsetpath(\"%s\") with this drive current: %d\r\n", spec, result);
+  if (current_only) {
+    assert_result("Dsetpath for a missing drive, found on this one", result, 0);
+  } else {
+    assert_result("Dsetpath for a missing drive is refused", result < 0, TRUE);
+  }
+  Dgetpath(path, 0);
+  assert_result("This drive's path is untouched", strcmp(path, root), 0);
+
+  // A: current, a path for this drive: it is set, and A: stays current.
+  sprintf(spec, "%c:\\SETPDIR", 'A' + gem_drive);
+  Dsetdrv(0);
+  result = Dsetpath(spec);
+  int after = Dgetdrv();
+  Dgetpath(path, gem_drive + 1);
+  Dsetdrv(gem_drive);
+  print("Dsetpath(\"%s\") with A: current: %d, path now \"%s\"\r\n", spec,
+        result, path);
+  assert_result("Dsetpath left A: current", after, 0);
+  if (current_only) {
+    assert_result("Dsetpath for this drive, looked for on A:", result, -34);
+    assert_result("This drive's path is still the root", strcmp(path, root), 0);
+  } else {
+    assert_result("Dsetpath for this drive with A: current", result, 0);
+    assert_result("This drive's path is SETPDIR", strcmp(path, "\\SETPDIR"),
+                  0);
+  }
+
+  Dsetpath("\\");
+  Ddelete("\\SETPDIR");
+  Dsetpath(original[0] ? original : "\\");
+}
+
+// Dsetpath("") from a folder: Hatari's GEMDOS drive answers 0 and changes
+// nothing, and so must the drive under test, leaving the path where it was.
+void test_setpath_empty_string(void) {
+  char original[80] = {0};
+  char before[80] = {0};
+  char after[80] = {0};
+  Dgetpath(original, 0);
+  Ddelete("\\EMPTYP");
+  assert_result("Create folder EMPTYP", Dcreate("\\EMPTYP"), 0);
+  assert_result("Dsetpath to EMPTYP", Dsetpath("\\EMPTYP"), 0);
+  Dgetpath(before, 0);
+
+  int result = Dsetpath("");
+  Dgetpath(after, 0);
+  print("Dsetpath(\"\") in \"%s\": %d, path now \"%s\"\r\n", before, result,
+        after);
+  assert_result("Dsetpath(\"\") answers 0", result, 0);
+  assert_result("Dsetpath(\"\") leaves the path", strcmp(after, before), 0);
+
+  Dsetpath("\\");
+  Ddelete("\\EMPTYP");
+  Dsetpath(original[0] ? original : "\\");
+}
+
 int run_workdir_tests(int presskey) {
   print("=== GEMDOS Workdir Test Suite ===\n\r");
 
@@ -173,6 +307,12 @@ int run_workdir_tests(int presskey) {
   test_relative_file_operations_in_current_directory();
   if (presskey) press_key("");
   test_search_keeps_the_current_drive();
+  if (presskey) press_key("");
+  test_getpath_of_another_current_drive();
+  if (presskey) press_key("");
+  test_setpath_routed_by_drive_letter();
+  if (presskey) press_key("");
+  test_setpath_empty_string();
   if (presskey) press_key("");
 
   print("=== All Workdir tests completed ===\n\r");

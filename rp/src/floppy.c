@@ -1479,6 +1479,23 @@ void __not_in_flash_func(floppy_loop)(TransmissionProtocol *lastProtocol,
   }
 }
 
+void floppy_flush(void) {
+  for (uint8_t drive = 0; drive < 2; ++drive) {
+    if (!floppyDirty[drive]) continue;
+    FloppyDiskState state =
+        (drive == 0) ? floppyDiskStatus.stateA : floppyDiskStatus.stateB;
+    if (state != FLOPPY_DISK_MOUNTED_RW) continue;
+    FRESULT fr = f_sync((drive == 0) ? &fobjA : &fobjB);
+    if (fr != FR_OK) {
+      DPRINTF("Floppy flush f_sync %c failed (%d)\n", (drive == 0) ? 'A' : 'B',
+              (int)fr);
+      continue;
+    }
+    floppyDirty[drive] = false;
+    floppyFlushFailCount[drive] = 0u;
+  }
+}
+
 void __not_in_flash_func(floppy_tick)(void) {
   uint32_t now = to_ms_since_boot(get_absolute_time());
   for (uint8_t drive = 0; drive < 2; ++drive) {

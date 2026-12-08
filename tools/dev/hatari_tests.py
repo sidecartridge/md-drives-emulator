@@ -86,8 +86,8 @@ RTC_MACHINES = [
     ("2.06", "TOS v2.06 (1991)(Atari Corp)(Mega-STE)(US).img", "megaste"),
     ("3.06", "TOS v3.06 (1991)(Atari Corp)(UK)(TT).img", "tt"),
     ("4.04", "TOS v4.04 (19xx)(Atari Corp)(Falcon).img", "falcon"),
-    ("EmuTOS", "etos512us.img", "st"),
-    ("EmuTOS", "etos512us.img", "megaste"),
+    ("EmuTOS", "etos512us-1.4.img", "st"),
+    ("EmuTOS", "etos512us-1.4.img", "megaste"),
 ]
 
 # Machines with a high-density drive: only they get the 1.44 MB disks.
@@ -106,7 +106,7 @@ TOS_IMAGES = OrderedDict([
     ("1.62", ("TOS v1.62 (1990)(Atari Corp)(STE)(US)[b].img", "ste")),
     ("2.06", ("TOS v2.06 (1991)(Atari Corp)(Mega-STE)(US).img", "megaste")),
     ("4.04", ("TOS v4.04 (19xx)(Atari Corp)(Falcon).img", "falcon")),
-    ("EmuTOS", ("etos512us.img", "st")),
+    ("EmuTOS", ("etos512us-1.4.img", "st")),
 ])
 
 DONE_MARKER = "All tests completed."
@@ -273,6 +273,13 @@ def report(title, columns, results):
                      "p_flags, where TOS 1.62's own loader copies the header's flags. "
                      "\"The program's flags reach its basepage\" fails there under Hatari "
                      "and is TOS's answer on hardware.")
+        lines.append("")
+        lines.append("Hatari's GEMDOS drive answers Fdelete the same on every TOS, where "
+                     "TOS 4's GEMDOS answers a folder and a missing folder otherwise than "
+                     "TOS 1.04 to 2.06: \"Fdelete of a folder\" fails under Hatari except "
+                     "on 4.04, \"Delete in a missing folder\" only on 4.04, and \"Delete a "
+                     "read-only file DELRO.TXT\" everywhere. TOS's own GEMDOS gives the "
+                     "answers FSTESTS expects (FSTESTS from an ACSI image, emu_tests.py).")
         lines.append("")
     counts = []
     for column in columns:

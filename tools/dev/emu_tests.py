@@ -42,7 +42,9 @@ ATARI_HD = os.environ.get("ATARI_HD", os.path.join(
     os.path.dirname(ROOT), "atari-hd", "atari_hd.py"))
 ACSI_IMAGE = "ACSITEST.img"
 ACSI_FIRST_LBA = 2  # where the builder starts an AHDI image's first partition
+PPDRIVER_FIRST_LBA = 63  # and a PPDRIVER image's, after its MBR
 ACSI_RUN = "fstests-acsi"
+ACSI_MB = 32  # the image's size: over 32 MB its partition has larger sectors
 
 # Every driver set explicitly: what a run leaves on is what it tests.
 SETTINGS = {
@@ -63,6 +65,8 @@ KNOWN_LIMITS = [
     ("Readonly+hidden bits are set on FATTR.TXT", "f_chmod: read-only bit only"),
     ("FDTIME.TXT ", "f_utime is a stand-in"),
     ("FDTOTHER.TXT ", "f_utime is a stand-in"),
+    ("FDTWRITE.TXT ", "f_utime is a stand-in"),
+    ("Delete a read-only file", "f_unlink: the host deletes a read-only file"),
 ]
 
 # From an ACSI image the file system is TOS's own, and these cases, written for
@@ -80,17 +84,23 @@ def mtools(*command, **kwargs):
 
 
 def make_acsi_image(work, harness):
-    """An AHDI image, one 31 MB partition, with the harness in its AUTO folder.
-    Returns the mtools name of the partition."""
+    """An image with one partition 1 MB smaller than ACSI_MB, with the harness
+    in its AUTO folder: AHDI up to 32 MB, PPDRIVER's TOS&DOS layout above (an
+    AHDI boot partition stops at 31 MB), whose TOS sectors are larger than
+    512 bytes. Returns the mtools name of the partition."""
     folder = os.path.join(work, "sd", "images")
     os.makedirs(folder)
-    # The builder's prompts, in order: file name, format (AHDI), not TOS < 1.04,
-    # the partition's name, its size in MB, and defaults for the rest.
-    subprocess.run([sys.executable, ATARI_HD, "--no-tui", "--size", "32",
+    # The builder's prompts, in order. AHDI: file name, layout, not TOS < 1.04,
+    # size. PPDRIVER: file name, layout, size. Then defaults (the name too).
+    if ACSI_MB <= 32:
+        answers, first_lba = "%s\n1\n\n%d\n", ACSI_FIRST_LBA
+    else:
+        answers, first_lba = "%s\n2\n%d\n", PPDRIVER_FIRST_LBA
+    subprocess.run([sys.executable, ATARI_HD, "--no-tui", "--size", str(ACSI_MB),
                     "--auto", "off"], cwd=folder, check=True,
-                   input="%s\n\n\nC\n31\n\n\n\n\n\n\n\n" % ACSI_IMAGE,
+                   input=answers % (ACSI_IMAGE, ACSI_MB - 1) + "\n" * 8,
                    capture_output=True, text=True)
-    partition = "%s@@%d" % (os.path.join(folder, ACSI_IMAGE), ACSI_FIRST_LBA * 512)
+    partition = "%s@@%d" % (os.path.join(folder, ACSI_IMAGE), first_lba * 512)
     program = os.path.join(DIST, harness["program"])
     mtools("mmd", "-i", partition, "::AUTO")
     for copy in harness["copies"]:
@@ -237,6 +247,7 @@ def run(name, disk, version, tos_dir, seed, timeout):
 
 
 def main():
+    global ACSI_MB
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--harness", action="append",
                         choices=list(HARNESSES) + [ACSI_RUN],
@@ -248,7 +259,10 @@ def main():
     parser.add_argument("--tos-dir", default=DEFAULT_TOS_DIR)
     parser.add_argument("--timeout", type=int, default=600,
                         help="seconds for each run")
+    parser.add_argument("--acsi-mb", type=int, default=ACSI_MB,
+                        help="size of the ACSI image in MB (default 32)")
     args = parser.parse_args()
+    ACSI_MB = args.acsi_mb
 
     seed = make_seed(args.tos_dir)
     ok = True

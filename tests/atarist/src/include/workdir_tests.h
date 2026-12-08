@@ -19,5 +19,8 @@ void test_query_free_space_on_default_drive();
 void test_get_and_set_drive();
 void test_relative_file_operations_in_current_directory();
 void test_search_keeps_the_current_drive();
+void test_getpath_of_another_current_drive();
+void test_setpath_routed_by_drive_letter();
+void test_setpath_empty_string();
 
 #endif  // WORKDIR_TESTS_H

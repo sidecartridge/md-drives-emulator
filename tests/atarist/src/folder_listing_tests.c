@@ -127,6 +127,88 @@ void test_directory_listing_by_extension() {
   Ddelete("EXTTEST");
 }
 
+// "NAME.*" is any extension of NAME: a program looks for its own files that
+// way. GEMDRIVE cut the ".*" and found only a file called NAME.
+void test_directory_listing_name_any_extension() {
+  Fsetdta(&dta);
+  Dcreate("STEMTEST");
+  int fd1 = Fcreate("STEMTEST\\PROG.RSC", 0);
+  int fd2 = Fcreate("STEMTEST\\PROG.INF", 0);
+  int fd3 = Fcreate("STEMTEST\\OTHER.RSC", 0);
+  Fclose(fd1);
+  Fclose(fd2);
+  Fclose(fd3);
+
+  int result = Fsfirst("STEMTEST\\PROG.*", 0);
+  int count = 0;
+  while (result == 0) {
+    count++;
+    result = Fsnext();
+  }
+  assert_result("List PROG.* files in STEMTEST", count, 2);
+
+  Fdelete("STEMTEST\\PROG.RSC");
+  Fdelete("STEMTEST\\PROG.INF");
+  Fdelete("STEMTEST\\OTHER.RSC");
+  Ddelete("STEMTEST");
+}
+
+static const char *const noext_files[] = {
+    "NOEXTDIR\\PROG",      "NOEXTDIR\\PROG.RSC",    "NOEXTDIR\\PROGX.RSC",
+    "NOEXTDIR\\PROGRAM.TXT", "NOEXTDIR\\PR.RSC", "NOEXTDIR\\OTHER"};
+
+// The names a search finds, as ",NAME,NAME.EXT," in the order found, and how
+// many.
+static int list_names(const char *pattern, char *names, size_t size) {
+  int count = 0;
+  strcpy(names, ",");
+  for (int result = Fsfirst(pattern, 0); result == 0; result = Fsnext()) {
+    count++;
+    if (strlen(names) + strlen(dta.d_fname) + 2 < size) {
+      strcat(names, dta.d_fname);
+      strcat(names, ",");
+    }
+  }
+  return count;
+}
+
+// GEMDOS reads a pattern as 8.3, so "NAME.*" matches a file called NAME as
+// well as NAME.EXT, and not NAMEX.EXT. GEMDRIVE searched FatFs for "NAME.*",
+// which needs the dot, and missed the file without an extension.
+void test_directory_listing_name_without_extension() {
+  char names[96];
+  Fsetdta(&dta);
+  Dcreate("NOEXTDIR");
+  for (unsigned i = 0; i < sizeof(noext_files) / sizeof(noext_files[0]); i++)
+    Fclose(Fcreate(noext_files[i], 0));
+
+  int count = list_names("NOEXTDIR\\PROG.*", names, sizeof(names));
+  print("PROG.* found %d:%s\r\n", count, names);
+  assert_result("PROG.* finds two files", count, 2);
+  assert_result("PROG.* finds PROG", strstr(names, ",PROG,") != NULL, TRUE);
+  assert_result("PROG.* finds PROG.RSC", strstr(names, ",PROG.RSC,") != NULL,
+                TRUE);
+
+  count = list_names("NOEXTDIR\\PR?G.*", names, sizeof(names));
+  print("PR?G.* found %d:%s\r\n", count, names);
+  assert_result("PR?G.* finds PROG and PROG.RSC", count, 2);
+  assert_result("PR?G.* finds PROG", strstr(names, ",PROG,") != NULL, TRUE);
+
+  count = list_names("NOEXTDIR\\PROG", names, sizeof(names));
+  assert_result("PROG finds only PROG", count, 1);
+
+  count = list_names("NOEXTDIR\\PROG*.*", names, sizeof(names));
+  print("PROG*.* found %d:%s\r\n", count, names);
+  assert_result("PROG*.* finds four files", count, 4);
+
+  count = list_names("NOEXTDIR\\*.*", names, sizeof(names));
+  assert_result("*.* finds all six", count, 6);
+
+  for (unsigned i = 0; i < sizeof(noext_files) / sizeof(noext_files[0]); i++)
+    Fdelete(noext_files[i]);
+  Ddelete("NOEXTDIR");
+}
+
 void test_listing_with_attributes() {
   Fsetdta(&dta);
   cleanup_attrtest_folder();
@@ -373,6 +455,12 @@ int run_folder_listing_tests(int presskey) {
   Fsetdta(suite_dta);
   if (presskey) press_key("");
   test_directory_listing_by_extension();
+  Fsetdta(suite_dta);
+  if (presskey) press_key("");
+  test_directory_listing_name_any_extension();
+  Fsetdta(suite_dta);
+  if (presskey) press_key("");
+  test_directory_listing_name_without_extension();
   Fsetdta(suite_dta);
   if (presskey) press_key("");
   test_listing_with_attributes();

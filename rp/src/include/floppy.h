@@ -265,6 +265,9 @@ void __not_in_flash_func(floppy_dma_irq_handler_lookup)(void);
 void __not_in_flash_func(floppy_init)();
 void __not_in_flash_func(floppy_loop)();
 void __not_in_flash_func(floppy_tick)(void);
+// Flushes now what floppy_tick() keeps back until the writes go quiet: before
+// the device restarts, which would lose it.
+void floppy_flush(void);
 bool floppy_canCycleDriveA(void);
 void floppy_setReadFail(uint16_t sector);
 FRESULT floppy_cycleDriveA(uint8_t *newSlotIndex);
