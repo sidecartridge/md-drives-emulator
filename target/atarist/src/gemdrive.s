@@ -175,7 +175,6 @@ _sysbase                equ $4f2                            ; Address of the sys
 _longframe              equ $59e                            ; Address of the long frame flag. If this value is 0 then the processor uses short stack frames, otherwise it uses long stack frames.
 VEC_GEMDOS              equ $21                             ; Trap #1 GEMDOS vector
 XBIOS_TRAP_ADDR         equ $b8                             ; TRAP #14 Handler (XBIOS)
-DSKBUFP_TMP_ADDR        equ $100                            ; Address of the temporary registry buffer to store the DSKBUF pointer
 DSKBUFP_SWAP_ADDR       equ $200                            ; Address of the temporary swap buffer to store the DSKBUF pointer
 USE_DSKBUF              equ 0                               ; Use the DSKBUF pointer to store the address of the buffer to read the data from the Sidecart. 0 = Stack, 1 = disk buffer
 
@@ -852,11 +851,9 @@ exec_trapped_handler:
     move.l d4, d5                        ; Save the number of bytes to read in d5
     clr.l  d6                            ; d6 is the bytes read counter
 .fread_loop:
-    move.l _dskbufp, a5               ; Address of the buffer to read the data from the Sidecart
-    movem.l d3-d7, DSKBUFP_TMP_ADDR(a5) ; Save the registers
+    move.l d7, -(sp)                     ; send_sync uses d7 as its retry counter
     send_sync CMD_READ_BUFF_CALL, 12     ; Send the command to the Sidecart. handle.w, padding.w, bytes_to_read.l, pending_bytes_to_read.l
-    move.l _dskbufp, a5               ; Address of the buffer to read the data from the Sidecart
-    movem.l DSKBUFP_TMP_ADDR(a5), d3-d7 ; Restore the registers
+    move.l (sp)+, d7
 
 .fread_loop_continue
     tst.w d0                             ; Check if there is an error
@@ -875,8 +872,7 @@ exec_trapped_handler:
     tst.l d0                             ; zero -> EOF
     beq .fread_exit_ok                   ; If 0, we are done
 
-    move.l _dskbufp, a5                  ; Address of the buffer to read the data from the Sidecart
-    movem.l d6-d7, DSKBUFP_TMP_ADDR(a5)  ; Save the registers
+    movem.l d6-d7, -(sp)                 ; the read destination can include the BIOS disk buffer
 
     lea GEMDRVEMUL_READ_BUFFER, a5       ; Address of the buffer to copy the data from the Sidecart
     move.l a4, d7                        ; Test if the dest address is odd or even
@@ -951,8 +947,7 @@ exec_trapped_handler:
 
 
 .fread_copy_exit:
-    move.l _dskbufp, a5                  ; Address of the buffer to read the data from the Sidecart
-    movem.l DSKBUFP_TMP_ADDR(a5), d6-d7  ; Save the registers
+    movem.l (sp)+, d6-d7
 
     add.l d0, d6                         ; Add the number of bytes read to the counter
     cmp.l #BUFFER_READ_SIZE, d0          ; Check if the number of bytes read is not equal than the buffer size
