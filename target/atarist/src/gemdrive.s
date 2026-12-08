@@ -673,13 +673,15 @@ exec_trapped_handler:
     move.l 8(a0),a4                      ; Address to the  new GEMDOS path
     move.w 12(a0),d3                     ; get the drive number
     tst.w d3                             ; Check if the drive number is 0 (current drive)
-    beq.s .Dgetpath_current_drive        ; If it's the current drive, continue with the code
+    bne.s .Dgetpath_drive_given          ; A drive was named
+    detect_emulated_drive                ; Drive 0: ours only when the current drive is the emulated one
+    bra.s .Dgetpath_emulated
+.Dgetpath_drive_given:
     subq.l #1, d3                        ; Remove 1 to the drive number. A is 0, B is 1, C is 2, etc.
     cmp.l (GEMDRVEMUL_SHARED_VARIABLES + (SHARED_VARIABLE_DRIVE_NUMBER * 4)), d3            ; Check if the drive is the emulated one
     bne .exec_old_handler                ; If not, exec_old_handler the code        
 
-.Dgetpath_current_drive:
-;    detect_emulated_drive                ; Check if the drive is the emulated one. If not, exec_old_handler the code.
+.Dgetpath_emulated:
     ; This is the emulated drive, it's our moment!
     send_sync CMD_DGETPATH_CALL, 2       ; Two bytes of payload
 
@@ -712,11 +714,11 @@ exec_trapped_handler:
 .Fclose:
     move.w 8(a0),d3                      ; get the file handle
     and.l #$FFFF, d3                     ; Mask the upper word of the file handle
-    move.w d3, d2
+    move.w d3, d6                        ; the standard handle; not d2, which the lookup uses
     bsr resolve_forced_handle
-    cmp.w d3, d2
+    cmp.w d3, d6
     beq.s .Fclose_not_forced
-    move.w d2, d3                        ; closing a forced standard handle only drops the alias;
+    move.w d6, d3                        ; closing a forced standard handle only drops the alias;
     clr.l d4                             ; TOS then closes its own entry
     send_sync CMD_FFORCE_CALL, 12
     bra .exec_old_handler
@@ -753,6 +755,7 @@ exec_trapped_handler:
 .Frename:
     move.l 10(a0),a5                     ; get the fpname address
     move.l 14(a0),a6                    ; get the new fpname address
+    move.l a5,a4                         ; the source name decides the drive, not the caller's a4
 
     detect_emulated_drive_letter         ; If not, exec_old_handler the code. Otherwise continue with the code
 
@@ -1266,10 +1269,18 @@ exec_trapped_handler:
     add.l 2(a4), a5                       ; Add the TEXT segment size to the TEXT segment address
     add.l 6(a4), a5                       ; Add the DATA segment size to the TEXT segment address + TEXT segment size
     add.l 14(a4), a5                      ; Add the SYMBOL segment size to the TEXT segment address + TEXT segment size + DATA segment size
-    tst.l (a5)                            ; If long word stored at the address is 0, we don't need to relocate
+    ; The fixup table follows the symbols, and a symbol table can have an odd
+    ; size, so its first offset is read a byte at a time: a long read at an odd
+    ; address is an address error on a 68000. TOS's own loader runs such a file.
+    moveq #3, d2
+.fixup_first_offset:
+    lsl.l #8, d0
+    move.b (a5)+, d0
+    dbf d2, .fixup_first_offset
+    tst.l d0                              ; 0: nothing to relocate
     beq.s .zeroing_bss_no_reloc
+    add.l d0, a6                          ; a6 -> first fixup
     moveq #0, d0                          ; Clear the d0 register
-    add.l (a5)+, a6                       ; a6 -> first fixup
 .fixup_get_next_reloc_byte:
     add.l d1, (a6)                       ; longword += TEXT base
 .get_next_reloc_byte:
