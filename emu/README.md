@@ -41,7 +41,7 @@ addresses are 64 bits here, so what derives from the cartridge window is kept in
 ```sh
 tests/atarist/build.sh "$PWD/tests/atarist" release log   # with STCMD_NO_TTY=1, as for the target
 tools/dev/emu_tests.py                                    # everything, TOS 1.04
-tools/dev/emu_tests.py --harness fstests-acsi --tos 4.04  # FSTESTS from an ACSI image, on a Falcon
+tools/dev/emu_tests.py --harness fstests-acsi --tos 2.06  # FSTESTS from an ACSI image, on a Mega STE
 tools/dev/emu_tests.py --harness fstests-acsi --tos EmuTOS --acsi-mb 128  # a PPDRIVER image, 4 KB sectors
 ```
 

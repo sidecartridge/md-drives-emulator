@@ -108,7 +108,7 @@ It is disabled by default.
   - Transferring files in and out of the image requires either USB Mass Storage at the setup screen or a host-side image editor.
   - Less battle-tested than GEMDrive; some corner cases may still trigger regressions.
 
-**TOS compatibility.** This release has been tested from **TOS 1.04 through TOS 2.06**, with **TOS 4.04** on the Falcon, and with **EmuTOS 1.4**. Under EmuTOS, a partition whose sectors are larger than 512 bytes (a partition over 32 MB) takes a few KB of memory from the system for its buffers when the computer starts.
+**TOS compatibility.** This release has been tested from **TOS 1.04 through TOS 2.06** and with **EmuTOS 1.4**. It does **not** work with TOS 3.x or 4.x, so not on a TT or a Falcon: use GEMDrive there. Under EmuTOS, a partition whose sectors are larger than 512 bytes (a partition over 32 MB) takes a few KB of memory from the system for its buffers when the computer starts.
 
 **Coexistence with real ACSI hardware.** The emulated drives can sit beside a real hard disk on the ACSI port, run by its own driver (PPDRIVER, HDDRIVER, AHDI): pick a starting drive letter after the ones the real driver takes, and both sets appear in TOS. The emulated drives are not on the ACSI bus, so they have no ACSI ID: their `pun_info` entries say "no physical unit" (`$FF`), and a real driver loaded from the real disk replaces that table with its own. Tested on TOS 1.04 with a real disk as `C:`–`E:` and the emulated one from `F:`.
 
