@@ -2454,6 +2454,11 @@ void __not_in_flash_func(emul_start)() {
         if (gemdrive_restartRequested()) {
           DPRINTF("Restarting the device: the Atari asked for it\n");
           sleep_ms(50);  // let the answer reach the Atari first
+          // The images' last writes wait for an idle tick that the reset
+          // would never reach: a test's log in an ACSI image lost its end, and
+          // the card was left mid-write. f_sync returns with the card ready.
+          acsi_flush();
+          floppy_flush();
           reset_device();
         }
 

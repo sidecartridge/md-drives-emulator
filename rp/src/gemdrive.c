@@ -198,7 +198,7 @@ static bool isTrue(const char *value) {
 }
 
 // Erase the values in the DTA transfer area
-static void __not_in_flash_func(nullifyDTA)(uint32_t mem) {
+static void __not_in_flash_func(nullifyDTA)(uintptr_t mem) {
   // defensive overflow guard
   const uint32_t off = GEMDRIVE_DTA_TRANSFER;
   const uint32_t size = DTA_SIZE_ON_ST;
@@ -336,7 +336,9 @@ static void __not_in_flash_func(cleanDTAHashTable)(void) {
   dtaHead = NULL;
 }
 
-static void __not_in_flash_func(searchPath2ST)(
+// Returns the length of NAME when the pattern was "NAME.*" and is now "NAME*",
+// for nameBeyondStem(); 0 otherwise.
+static size_t __not_in_flash_func(searchPath2ST)(
     const char *fspec_str,
     char *internal_path,  // caller must ensure this is at least
                           // 2*GEMDRIVE_MAX_FOLDER_LENGTH
@@ -368,10 +370,13 @@ static void __not_in_flash_func(searchPath2ST)(
     memmove(p, p + 1, strlen(p + 1) + 1);
   }
 
-  // strip trailing ".*"
+  // Strip a trailing ".*" only after a '*': FatFs's '*' matches the dot too,
+  // so "*.*" cut to "*" also finds folders and names without an extension.
+  // "NAME.*" cut to "NAME" found nothing but a file called NAME, and missed
+  // NAME.TXT.
   size_t np_len = strlen(name_pattern);
-  if (np_len >= 2 && name_pattern[np_len - 1] == '*' &&
-      name_pattern[np_len - 2] == '.') {
+  if (np_len >= 3 && name_pattern[np_len - 1] == '*' &&
+      name_pattern[np_len - 2] == '.' && name_pattern[np_len - 3] == '*') {
     name_pattern[np_len - 2] = '\0';
   }
 
@@ -379,6 +384,28 @@ static void __not_in_flash_func(searchPath2ST)(
   if (name_pattern[0] == '/' || name_pattern[0] == '\\') {
     memmove(name_pattern, name_pattern + 1, strlen(name_pattern + 1) + 1);
   }
+
+  // GEMDOS matches "NAME.*" to a file called NAME as well as to NAME.TXT;
+  // FatFs needs the dot. Search for "NAME*" and let nameBeyondStem() drop
+  // NAMEX.TXT, which GEMDOS does not match.
+  np_len = strlen(name_pattern);
+  if (np_len >= 3 && name_pattern[np_len - 1] == '*' &&
+      name_pattern[np_len - 2] == '.' &&
+      memchr(name_pattern, '*', np_len - 2) == NULL) {
+    name_pattern[np_len - 2] = '*';
+    name_pattern[np_len - 1] = '\0';
+    return np_len - 2;
+  }
+  return 0;
+}
+
+// Whether a match of a "NAME*" search has a name part other than NAME's
+// length, so is not a match of the "NAME.*" GEMDOS was asked for.
+static bool __not_in_flash_func(nameBeyondStem)(const DTANode *node,
+                                                const FILINFO *fno) {
+  if (node == NULL || node->stemLen == 0) return false;
+  const char *name = fno->altname[0] ? fno->altname : fno->fname;
+  return strcspn(name, ".") != node->stemLen;
 }
 
 static void __not_in_flash_func(remove_trailing_spaces)(char *str) {
@@ -393,7 +420,7 @@ static void __not_in_flash_func(remove_trailing_spaces)(char *str) {
   str[len] = '\0';
 }
 
-static void __not_in_flash_func(populateDTA)(uint32_t memory_address_dta,
+static void __not_in_flash_func(populateDTA)(uintptr_t memory_address_dta,
                                              uint32_t dta_address,
                                              int16_t gemdos_err_code,
                                              FILINFO *fno) {
@@ -575,7 +602,7 @@ static uint16_t __not_in_flash_func(getFirstAvailableFD)(
 
 // Forget every Fforce alias whose file handle is `fd` (0: all of them) or
 // whose forcing process is `owner` (0: any).
-static void __not_in_flash_func(unforceHandles)(uint32_t memory, uint16_t fd,
+static void __not_in_flash_func(unforceHandles)(uintptr_t memory, uint16_t fd,
                                                 uint32_t owner) {
   for (int std = 0; std < GEMDRIVE_FORCED_COUNT; std++) {
     uint32_t offset = GEMDRIVE_FORCED + (uint32_t)std * 8u;
@@ -608,6 +635,31 @@ static void __not_in_flash_func(cleanFileDescriptors)(FileDescriptors **head) {
   // Reset head to empty list
   *head = NULL;
   DPRINTF("All file descriptors cleaned.\n");
+}
+
+// GEMDOS reads each part of a name as 8.3 - 8 characters before the dot, 3
+// after it - and drops the rest: a program can ask for "dmalogo.imgg" and get
+// DMALOGO.IMG (PP's Gamex Lemmings does). Cut `name` that way, in place, and
+// say whether anything was dropped.
+static bool __not_in_flash_func(cutGemdos83)(char *name) {
+  bool cut = false;
+  int room = 8;  // what is left of this part's name, then of its extension
+  char *out = name;
+  for (const char *in = name; *in; in++) {
+    if (*in == '\\' || *in == '/') {
+      room = 8;
+    } else if (*in == '.') {
+      room = 3;
+    } else if (room == 0) {
+      cut = true;
+      continue;
+    } else {
+      room--;
+    }
+    *out++ = *in;
+  }
+  *out = '\0';
+  return cut;
 }
 
 // dpathStr, hdFolder are global variables
@@ -651,6 +703,27 @@ static void __not_in_flash_func(getLocalFullPathname)(uint16_t *pyldPtr,
 
   // Remove duplicated forward slashes
   sdcard_removeDupSlashes(tmp_filepath);
+
+  // A name only TOS's 8.3 reading finds: when the name as it came is not on
+  // the card and its 8.3 form is, use that, as GEMDOS would. Only the
+  // program's part is cut, never the card's folder or the current path.
+  char cut_filepath[GEMDRIVE_MAX_FOLDER_LENGTH] = {0};
+  int cut_from = snprintf(cut_filepath, GEMDRIVE_MAX_FOLDER_LENGTH, "%s/",
+                          tmp_path);
+  if (cut_from > 0 && cut_from < GEMDRIVE_MAX_FOLDER_LENGTH) {
+    snprintf(cut_filepath + cut_from, GEMDRIVE_MAX_FOLDER_LENGTH - cut_from,
+             "%s", path_filename);
+    if (cutGemdos83(cut_filepath + cut_from)) {
+      sdcard_back2ForwardSlash(cut_filepath);
+      sdcard_removeDupSlashes(cut_filepath);
+      if (f_stat(tmp_filepath, NULL) != FR_OK &&
+          f_stat(cut_filepath, NULL) == FR_OK) {
+        DPRINTF("Not on the card: %s. As 8.3: %s\n", tmp_filepath,
+                cut_filepath);
+        strcpy(tmp_filepath, cut_filepath);
+      }
+    }
+  }
 }
 
 static void printVars(uint32_t mem) {
@@ -754,10 +827,10 @@ static void printPayload(uint8_t *payloadShowBytesPtr) {
 }
 
 #define NUM_SHARED_VARS 4096
-static uint32_t memorySharedAddress = 0;
-static uint32_t memoryRandomTokenAddress = 0;
-static uint32_t memoryRandomTokenSeedAddress = 0;
-static uint32_t memoryFirmwareCode = 0;
+static uintptr_t memorySharedAddress = 0;
+static uintptr_t memoryRandomTokenAddress = 0;
+static uintptr_t memoryRandomTokenSeedAddress = 0;
+static uintptr_t memoryFirmwareCode = 0;
 
 // Write-chunk sequence served to the ST at GEMDRIVE_WRITE_CHK. The ST reads
 // it once per Fwrite chunk and echoes it in d4 of the write command, so every
@@ -832,7 +905,7 @@ static void gemdrive_stallIfRequested(void) {
 }
 #endif
 
-static void initVariables(uint32_t mem) {
+static void initVariables(uintptr_t mem) {
   const uint16_t numSharedVars = (0x10000 - GEMDRIVE_RANDOM_TOKEN_OFFSET) / 4;
   DPRINTF("Initializing shared variables\n");
   for (uint32_t i = 0; i < numSharedVars; i++) {
@@ -848,7 +921,7 @@ void __not_in_flash_func(gemdrive_init)() {
   dpathStr[0] = '\\';  // Set the root folder as default
   dpathStr[1] = '\0';
 
-  memorySharedAddress = (unsigned int)&__rom_in_ram_start__;
+  memorySharedAddress = (uintptr_t)&__rom_in_ram_start__;
   if ((memorySharedAddress & 0x3u) != 0u) {
     DPRINTF("ERROR: GEMDRIVE shared memory base 0x%08lx is not 4-byte aligned\n",
             (unsigned long)memorySharedAddress);
@@ -1349,6 +1422,7 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
 
       char pattern[GEMDRIVE_MAX_FOLDER_LENGTH] = {0};
       char internalPath[GEMDRIVE_FATFS_MAX_FOLDER_LENGTH] = {0};
+      size_t stemLen = 0;  // see nameBeyondStem()
       {
         char fspecString[GEMDRIVE_MAX_FOLDER_LENGTH] = {0};
         char tmpString[GEMDRIVE_MAX_FOLDER_LENGTH] = {0};
@@ -1380,7 +1454,8 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
 
         // Remove duplicated forward slashes
         sdcard_removeDupSlashes(fspecString);
-        searchPath2ST(fspecString, internalPath, pathForwardslash, pattern);
+        stemLen = searchPath2ST(fspecString, internalPath, pathForwardslash,
+                                pattern);
         // Get the attributes string
         char attribsStr[7] = "";
         sdcard_getAttribsSTStr(attribsStr, attribs);
@@ -1431,6 +1506,7 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
       }
 
       currentDTANode->attribs = attribs;
+      currentDTANode->stemLen = (uint8_t)stemLen;
 
       if (currentDTANode->dj != NULL) {
         DPRINTF("DTA at %x already has a directory object. Freeing it\n", ndta);
@@ -1483,7 +1559,8 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
       while (fr == FR_OK && fno.fname[0] != '\0' &&
              (!(attribs & sdcard_attribsFAT2ST(fno.fattrib)) ||
               ((fno.fname[0] == '.') ||
-               (fno.fname[0] == '.' && fno.fname[1] == '_')))) {
+               (fno.fname[0] == '.' && fno.fname[1] == '_')) ||
+              nameBeyondStem(currentDTANode, &fno))) {
         fr = f_findnext(currentDTANode->dj, &fno);
       }
 
@@ -1577,7 +1654,8 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
         while (fr == FR_OK && fno.fname[0] != '\0' &&
                (!(attribs & sdcard_attribsFAT2ST(fno.fattrib)) ||
                 ((fno.fname[0] == '.') ||
-                 (fno.fname[0] == '.' && fno.fname[1] == '_')))) {
+                 (fno.fname[0] == '.' && fno.fname[1] == '_')) ||
+                nameBeyondStem(dtaNode, &fno))) {
           fr = f_findnext(dtaNode->dj, &fno);
         }
 
@@ -1846,12 +1924,19 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
           BYTE fattrFatFSNew = (BYTE)sdcard_attribsST2FAT(fCreateMode);
           ferr = f_chmod(tmpFilepath, fattrFatFSNew, AM_RDO | AM_HID | AM_SYS);
           if (ferr != FR_OK) {
+            // The program gets an error and no handle, so the file must
+            // not stay open behind it.
             DPRINTF("ERROR: Could not set file attributes (%d)\r\n", ferr);
+            FileDescriptors *created = getFileByFD(fdescriptors, fdCounter);
+            if (created != NULL) {
+              f_close(&created->fobject);
+              deleteFileByFD(&fdescriptors, fdCounter);
+            }
             errorCode = GEMDOS_EACCDN;
+          } else {
+            // Return the file descriptor
+            errorCode = fdCounter;
           }
-
-          // Return the file descriptor
-          errorCode = fdCounter;
         }
       }
       WRITE_WORD(memorySharedAddress, GEMDRIVE_FCREATE_HANDLE, errorCode);
@@ -1866,12 +1951,28 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
       // concatenated path and filename
       char tmpFilePath[GEMDRIVE_MAX_FOLDER_LENGTH] = {0};
       getLocalFullPathname(payloadPtr, tmpFilePath);
-      uint32_t status = GEMDOS_EOK;
+      int16_t status = GEMDOS_EOK;
       // Check first if the file is open. If so, cancel the operation
       FileDescriptors *file = getFileByPath(fdescriptors, tmpFilePath);
       if (file != NULL) {
         DPRINTF("File is open. Access denied. Cancelling operation\n");
         status = GEMDOS_EACCDN;
+      }
+      // TOS 4's GEMDOS answers a folder EACCDN and a missing folder EPTHNF,
+      // where TOS 1.04 to 2.06 and EmuTOS answer EFILNF to both: GEMDRIVE
+      // answers as the TOS it runs on. The ST's TOS version word is in the
+      // high word of the SVERSION shared variable.
+      uint32_t sversion = 0;
+      GET_SHARED_VAR(GEMDRIVE_SVERSION, &sversion, memorySharedAddress,
+                     GEMDRIVE_SHARED_VARIABLES_OFFSET);
+      bool tos4 = (sversion >> 16) >= 0x0400;
+      // f_unlink removes an empty folder too; Fdelete removes only files, as
+      // TOS's does.
+      FILINFO fdeleteInfo;
+      if (status == GEMDOS_EOK && f_stat(tmpFilePath, &fdeleteInfo) == FR_OK &&
+          (fdeleteInfo.fattrib & AM_DIR)) {
+        DPRINTF("ERROR: %s is a folder\n", tmpFilePath);
+        status = tos4 ? GEMDOS_EACCDN : GEMDOS_EFILNF;
       }
       // If the file was open and it was not possible to close it, return an
       // error
@@ -1884,13 +1985,14 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
           if (ferr == FR_DENIED) {
             DPRINTF("ERROR: Not enough permissions to delete file\n");
             status = GEMDOS_EACCDN;
-          } else if (ferr == FR_NO_PATH) {
+          } else if (ferr == FR_NO_PATH && tos4) {
             DPRINTF("ERROR: Folder does not exist\n");
             status = GEMDOS_EPTHNF;
-          } else if (ferr == FR_NO_FILE) {
+          } else if (ferr == FR_NO_PATH || ferr == FR_NO_FILE) {
+            // TOS answers EFILNF whether the file or (before TOS 4) its folder
+            // is missing.
             DPRINTF("ERROR: File does not exist\n");
-            // status = GEMDOS_EFILNF;
-            status = GEMDOS_EOK;
+            status = GEMDOS_EFILNF;
           } else {
             DPRINTF("ERROR: Internal error\n");
             status = GEMDOS_EINTRN;
@@ -1900,8 +2002,9 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
           status = GEMDOS_EOK;
         }
       }
-      WRITE_AND_SWAP_LONGWORD(memorySharedAddress, GEMDRIVE_FDELETE_STATUS,
-                              status);
+      // A word, as the ST reads it (move.w + ext.l): written as a long, the ST
+      // got the sign half and every error reached the program as -1.
+      WRITE_WORD(memorySharedAddress, GEMDRIVE_FDELETE_STATUS, status);
       break;
     }
     case GEMDRVEMUL_FSEEK_CALL: {
@@ -1920,54 +2023,37 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
         break;
       }
 
-      // Determine file size for boundary checks
-      FSIZE_t size = f_size(&file->fobject);
-      int32_t newOff = (int32_t)file->offset;
+      // As TOS's xlseek: the offset is from the start, the current position
+      // or the end, and a position before the start or past the end is
+      // refused with ERANGE, the position left where it was. Clamping it
+      // instead answered a position the program never asked for; mintlib's
+      // isatty() probes every file with a seek one byte ahead.
+      int64_t size = (int64_t)f_size(&file->fobject);
+      int64_t newOff = 0;
       bool isValid = true;
       switch (mode) {
-        case SEEK_SET:  // SEEK_SET 0 offset specifies the positive number of
-                        // bytes from the beginning of the file
-          if (off > size) {
-            newOff = size;
-          } else {
-            if (off < 0) {
-              newOff = 0;
-            } else {
-              newOff = off;
-            }
-          }
+        case SEEK_SET:
+          newOff = off;
           break;
-        case SEEK_CUR:  // SEEK_CUR 1 offset specifies offset specifies the
-                        // negative or positive number of bytes from the
-                        // current file position
-          if (off < 0) {
-            newOff = (newOff + off < 0) ? 0 : newOff + off;
-          } else {
-            newOff = (newOff + off > size) ? size : newOff + off;
-          }
+        case SEEK_CUR:
+          newOff = (int64_t)file->offset + off;
           break;
-        case SEEK_END:  // GEMDOS Fseek mode 2: offset is relative to end of
-                        // file. TOS callers typically pass a negative offset
-                        // (seek N bytes back from EOF); positive offsets are
-                        // unusual but must still resolve to a sane position.
-          if (off <= 0) {
-            newOff = (size + off < 0) ? 0 : size + off;
-          } else {
-            // Positive offset would seek past EOF. Clamp to size so
-            // subsequent reads return 0 bytes (EOF) instead of leaving
-            // newOff at its prior value (which would silently ignore the
-            // seek request).
-            newOff = size;
-          }
+        case SEEK_END:
+          newOff = size + off;
           break;
         default:
           DPRINTF("ERROR: Invalid seek mode %u\n", mode);
           WRITE_AND_SWAP_LONGWORD(memorySharedAddress, GEMDRIVE_FSEEK_STATUS,
-                                  GEMDOS_EACCDN);
+                                  GEMDOS_EINVFN);
           isValid = false;
       }
+      if (isValid && (newOff < 0 || newOff > size)) {
+        DPRINTF("Seek FD %u outside the file: %ld\n", fd, (long)newOff);
+        WRITE_AND_SWAP_LONGWORD(memorySharedAddress, GEMDRIVE_FSEEK_STATUS,
+                                GEMDOS_ERANGE);
+        isValid = false;
+      }
       if (isValid) {
-        // Clamp to valid range
         file->offset = (FSIZE_t)newOff;
         file->seek_dirty = true;
         DPRINTF("Seek FD %u, offset %x\n", fd, (FSIZE_t)newOff);
@@ -2192,7 +2278,13 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
           FILINFO fno;
           fno.fdate = DOSDate;
           fno.ftime = DOSTime;
-          FRESULT ferr = f_utime(fDes->fpath, &fno);
+          // f_close stamps a file written through this handle with the time
+          // it closes, over the one set here: write out what is pending
+          // first, so the date set is the one the file keeps.
+          FRESULT ferr = f_sync(&fDes->fobject);
+          if (ferr == FR_OK) {
+            ferr = f_utime(fDes->fpath, &fno);
+          }
           if (ferr == FR_OK) {
             // File exists and date and time set
             // So now we can return the status

@@ -447,6 +447,10 @@ typedef struct __attribute__((aligned(4))) DTANode {
   DTA data;
   DIR *dj;
   TCHAR *pat; /* Pointer to name matching pattern. Hack for dir_findfirst(). */
+  // "NAME.*" is searched as "NAME*" (FatFs needs the dot that a file called
+  // NAME does not have); a match whose name part is not this long, NAMEX.TXT,
+  // is not GEMDOS's and is skipped. 0: every match is.
+  uint8_t stemLen;
   struct DTANode *next;
 } DTANode;
 

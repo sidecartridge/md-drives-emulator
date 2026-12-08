@@ -1,5 +1,39 @@
 # Changelog
 
+## v1.2.1 (2026-12-08)
+A maintenance release. The emulated hard disk now answers programs the way TOS does in more places, the ACSI hard disk works under EmuTOS, and a few things that could stop a game are fixed. Tested on an ST, a Mega ST, a Mega STE and a Falcon, with TOS 1.04, 1.62, 2.06 and 4.04 and with EmuTOS 1.4.
+
+### New
+- **ACSI hard disk under EmuTOS 1.4**: the emulated ACSI hard disk now appears and boots as C: under EmuTOS, with partitions of any size. A partition over 32 MB takes a few KB of memory from the system for its buffers when the computer starts.
+
+### Fixes
+
+#### Hard disk from a folder (GEMDRIVE)
+- **Names longer than 8.3 are found**, as on a real Atari: a program that asks for `dmalogo.imgg` gets `DMALOGO.IMG`. Lemmings from PP's Gamex launcher now shows its logo.
+- **Deleting a file reports the right error**: every failure used to come back as a general error. A read-only file now says access denied, and a missing file says file not found, as TOS does.
+- **Searching for `NAME.*` finds every match**, including a file called just `NAME` with no extension.
+- **Renaming a file works whichever drive is current**: a rename on the emulated hard disk could fail, or be sent to the wrong drive.
+- **Folders on other drives are handled right**: asking for the current folder while another drive is current gives that drive's folder, and setting a folder with a drive letter (`A:\GAMES`) sets that drive's.
+- **Setting a file's date after writing to it keeps that date**: closing the file used to stamp its own time over it.
+- **Moving in a file past its end or before its start is refused**, as on TOS, and the position stays where it was.
+- **Some programs no longer crash with bombs when started from the emulated hard disk** on a 68000 machine (those carrying debugging information of an odd size).
+- **A program that sends its output to a file and closes it stops writing there.**
+- **On TOS 4**, the emulated hard disk answers a failed delete the way TOS 4 does.
+
+#### Floppy drives
+- **With only A: emulated, B: is the disk in A:**, as on an Atari with one floppy drive: a program that asks for B: reads the same disk. TOS 1.62 no longer hangs when a game looks for its second disk on B: (Crazy Cars III). Your Atari's own floppy drive can no longer be used as B: while A: is emulated; a real A: with an image in B: still works.
+
+#### ACSI hard disk
+- **A slow microSD card no longer causes disk errors**: when the card took long to answer, a read failed straight away, and a write that had to be sent again could be saved wrongly. Both are now sent again safely.
+- **ACSI emulation works with TOS 1.04 to 2.06 and EmuTOS**, not with TOS 3.x or 4.x, so not on a TT or a Falcon (v1.2.0's notes said the Falcon worked). Use GEMDrive there: it works on the Falcon.
+
+#### Setup and keyboard
+- **Shift and Caps Lock no longer upset games after the setup screen**: the keys a program read carried the shift state with them, so a game could miss its keys. Overlord now takes Return with Caps Lock on.
+- **Leaving the setup screen with ACSI off no longer resets the computer a second time.** Two Falcons hung around that reset; it has not been tried on them yet.
+- **The last changes to floppy and ACSI images are saved before the Multi-device restarts.**
+
+---
+
 ## v1.2.0 (2026-09-27)
 This release is about reliability. The emulated hard disks and floppy drives now behave the way the Atari's own drives do, so the desktop, your programs and your games get the answers they expect. The Mega STE keeps the speed and cache you set, the Falcon with TOS 4.04 now works, and the clock shows the right date on every Atari.
 

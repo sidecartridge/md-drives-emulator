@@ -75,6 +75,7 @@ void test_write_power_of_two_files() {
     sprintf(fname, "POW2_%02d.BIN", n);
     int handle = Fcreate(fname, 0);
     if (handle < 0) {
+      print("Fcreate %s: %d\r\n", fname, handle);
       assert_result("Create file failed", 0, 1);
       free(buffer);
       continue;
@@ -133,6 +134,7 @@ void test_write_power_of_two_minus_one_files() {
     sprintf(fname, "POW2M1%02d.BIN", n);
     int handle = Fcreate(fname, 0);
     if (handle < 0) {
+      print("Fcreate %s: %d\r\n", fname, handle);
       assert_result("Create file failed", 0, 1);
       free(buffer);
       continue;
@@ -190,6 +192,7 @@ void test_write_files_linear_0_to_32() {
     sprintf(fname, "LNEAR_%02d.BIN", size);
     int handle = Fcreate(fname, 0);
     if (handle < 0) {
+      print("Fcreate %s: %d\r\n", fname, handle);
       assert_result("Create file failed", 0, 1);
       free(buffer);
       continue;
@@ -236,6 +239,28 @@ void test_write_files_linear_0_to_32() {
 void test_open_nonexistent_file() {
   int handle = Fopen("NOFILE.TXT", 0);
   assert_result("Open non-existent file", handle < 0, 1);
+}
+
+// GEMDOS reads each part of a name as 8.3 and drops the rest: PP's Gamex
+// launcher opens "dmalogo.imgg" and gets DMALOGO.IMG.
+static void open_cut_name(const char *cut, const char *what) {
+  char content[3];
+  int handle = Fopen(cut, 0);
+  assert_result(what, handle >= 0, TRUE);
+  if (handle < 0) return;
+  long got = Fread(handle, sizeof(content), content);
+  Fclose(handle);
+  assert_result("It reads the file", got == 3 && content[0] == 'C', TRUE);
+}
+
+void test_open_name_cut_to_8_3() {
+  int handle = Fcreate("CUTNAMES.TXT", 0);
+  Fwrite(handle, 3, "CUT");
+  Fclose(handle);
+  open_cut_name("CUTNAMES.TXTX", "Open with too long an extension");
+  open_cut_name("CUTNAMESXX.TXT", "Open with too long a name");
+  open_cut_name("CUTNAMESXX.TXTXX", "Open with both too long");
+  Fdelete("CUTNAMES.TXT");
 }
 
 void test_write_empty_file() {
@@ -365,6 +390,30 @@ void test_delete_file() {
   assert_result("Delete file DEL.TXT", result, 0);
 }
 
+// What Fdelete answers when it cannot delete, as TOS's xunlink: EFILNF (-33)
+// for a missing file, a missing folder and a folder, which Fdelete never
+// removes; EACCDN (-36) for a read-only file. GEMDRIVE sent every error as -1.
+// TOS 4's GEMDOS answers a missing folder EPTHNF (-34) and a folder EACCDN
+// (-36) instead, measured from an ACSI image on TOS 4.04.
+void test_delete_errors() {
+  int tos4 = tos_version() >= 0x0400;
+  assert_result("Delete a missing file", Fdelete("NOFILE.TXT"), -33);
+  assert_result("Delete in a missing folder", Fdelete("NODIR\\NOFILE.TXT"),
+                tos4 ? -34 : -33);
+
+  Ddelete("DELDIR");
+  assert_result("Create folder DELDIR", Dcreate("DELDIR"), 0);
+  assert_result("Fdelete of a folder", Fdelete("DELDIR"), tos4 ? -36 : -33);
+  assert_result("The folder is still there", Ddelete("DELDIR"), 0);
+
+  int handle = Fcreate("DELRO.TXT", 0);
+  Fclose(handle);
+  Fattrib("DELRO.TXT", 1, 0x01);
+  assert_result("Delete a read-only file DELRO.TXT", Fdelete("DELRO.TXT"), -36);
+  Fattrib("DELRO.TXT", 1, 0x00);
+  Fdelete("DELRO.TXT");
+}
+
 void test_fseek_positions() {
   int handle = Fcreate("SEEK.TXT", 0);
   Fwrite(handle, 5, "12345");
@@ -380,6 +429,27 @@ void test_fseek_positions() {
 
   Fclose(handle);
   Fdelete("SEEK.TXT");
+}
+
+// A seek before the start or past the end is refused with ERANGE (-64) and
+// leaves the position where it was, as TOS's xlseek does.
+void test_fseek_outside_file() {
+  int handle = Fcreate("SEEKOUT.TXT", 0);
+  Fwrite(handle, 5, "12345");
+  Fseek(2, handle, 0);
+
+  assert_result("Seek past the end from the start", Fseek(6, handle, 0), -64);
+  assert_result("Seek before the start", Fseek(-1, handle, 0), -64);
+  assert_result("Seek past the end from the end", Fseek(1, handle, 2), -64);
+  assert_result("Seek before the start from the end", Fseek(-6, handle, 2),
+                -64);
+  assert_result("Seek past the end from here", Fseek(4, handle, 1), -64);
+  assert_result("Seek before the start from here", Fseek(-3, handle, 1), -64);
+  assert_result("A refused seek leaves the position", Fseek(0, handle, 1), 2);
+  assert_result("Seek to the end itself", Fseek(5, handle, 0), 5);
+
+  Fclose(handle);
+  Fdelete("SEEKOUT.TXT");
 }
 
 void test_read_after_write_no_close() {
@@ -751,6 +821,34 @@ void test_fdatime_roundtrip() {
   Fdelete("FDTIME.TXT");
 }
 
+// A copy keeps its source's date: write, set the date through the same handle,
+// close. The close must not stamp the time it closes over the date set.
+void test_fdatime_set_after_write() {
+  DosDateTime set_value = {dos_make_time(9, 8, 6), dos_make_date(2023, 7, 14)};
+  DosDateTime expected = set_value;
+  DosDateTime after_close = {0};
+
+  int handle = Fcreate("FDTWRITE.TXT", 0);
+  assert_result("Create FDTWRITE.TXT", handle >= 0, 1);
+  if (handle < 0) return;
+  Fwrite(handle, 4, "COPY");
+  assert_result("Set the date after writing", Fdatime(&set_value, handle, 1),
+                0);
+  assert_result("Close FDTWRITE.TXT", Fclose(handle), 0);
+
+  handle = Fopen("FDTWRITE.TXT", 0);
+  assert_result("Re-open FDTWRITE.TXT", handle >= 0, 1);
+  if (handle >= 0) {
+    Fdatime(&after_close, handle, 0);
+    assert_result("FDTWRITE.TXT date set survives the close", after_close.date,
+                  expected.date);
+    assert_result("FDTWRITE.TXT time set survives the close", after_close.time,
+                  expected.time);
+    Fclose(handle);
+  }
+  Fdelete("FDTWRITE.TXT");
+}
+
 void test_fdatime_invalid_handle() {
   int handle = Fcreate("FDTBAD.TXT", 0);
   DosDateTime query = {0};
@@ -951,6 +1049,10 @@ void test_handles_closed_on_pterm(void) {
   if (before < 0) return;
   Fclose(before);
 
+  // The children write to LOG.TXT too. Under EmuTOS the parent's open handle
+  // does not see what they appended, and what it wrote after them was lost:
+  // close it while they run, and print() opens it again.
+  close_log();
   const char *child = fstests_program();
   long rc = Pexec(0, child, "\011leakchild", NULL);
   int runs = (rc == 0) ? 1 : 0;
@@ -1000,6 +1102,69 @@ void test_fforce_onto_gemdrive_file(void) {
   assert_result("FORCE.TXT holds what parent and child wrote", got, 11);
   assert_result("FORCE.TXT content", strcmp(buffer, "PARENTCHILD"), 0);
   Fdelete("FORCE.TXT");
+
+  // Closing the forced standard handle ends the alias: stdout is the console
+  // again, and what is written next does not reach the file.
+  handle = Fcreate("FORCE.TXT", 0);
+  if (handle < 0) return;
+  saved = Fdup(1);
+  Fforce(1, handle);
+  written = Fwrite(1, 6, "BEFORE");
+  long closed = Fclose(1);
+  Fwrite(1, 2, "\r\n");
+  Fforce(1, (int)saved);
+  Fclose((int)saved);
+  Fclose(handle);
+
+  assert_result("Fwrite(1) while forced, again", written, 6);
+  assert_result("Fclose(1) of the forced handle", closed, 0);
+  handle = Fopen("FORCE.TXT", 0);
+  got = (handle >= 0) ? Fread(handle, sizeof(buffer) - 1, buffer) : -1;
+  if (handle >= 0) Fclose(handle);
+  assert_result("Nothing reaches the file after Fclose(1)", got, 6);
+  Fdelete("FORCE.TXT");
+}
+
+// The relocation table follows the symbol table, which can have an odd size
+// (an STDL build carries one of 50,855 bytes); the loader must not read the
+// table's first offset with a long access there, an address error on a 68000.
+// The program is written here: eight bytes of text with one longword at offset
+// 2 to relocate, a one-byte symbol table, then the relocation table. It is
+// loaded, not run.
+void test_program_with_odd_symbol_table(void) {
+  static const unsigned char program[] = {
+      0x60, 0x1A,                         // magic
+      0x00, 0x00, 0x00, 0x08,             // text
+      0x00, 0x00, 0x00, 0x00,             // data
+      0x00, 0x00, 0x00, 0x00,             // bss
+      0x00, 0x00, 0x00, 0x01,             // symbols: one byte
+      0x00, 0x00, 0x00, 0x00,             // reserved
+      0x00, 0x00, 0x00, 0x01,             // PRGFLAGS: fastload
+      0x00, 0x00,                         // relocate
+      0x4E, 0x71,                         // nop
+      0x00, 0x00, 0x00, 0x10,             // relocated: text + $10
+      0x4E, 0x75,                         // rts
+      0x00,                               // the symbol table
+      0x00, 0x00, 0x00, 0x02,             // first fixup at text + 2
+      0x00};                              // end of the table
+  print("=== A program with an odd-sized symbol table ===\r\n");
+  Fdelete("ODDSYM.PRG");
+  int handle = Fcreate("ODDSYM.PRG", 0);
+  assert_result("Create ODDSYM.PRG", A_VALID_HANDLE(handle), TRUE);
+  if (handle < 0) return;
+  long written = Fwrite(handle, (long)sizeof(program), (void *)program);
+  Fclose(handle);
+  assert_result("Write ODDSYM.PRG", written, (long)sizeof(program));
+
+  long basepage = Pexec(3, "ODDSYM.PRG", "", NULL); /* load it, do not run it */
+  assert_result("Load ODDSYM.PRG", basepage > 0, TRUE);
+  if (basepage > 0) {
+    long text = ((const long *)basepage)[2]; /* p_tbase */
+    assert_result("Its longword is relocated",
+                  *(const long *)(text + 2) == text + 0x10, TRUE);
+    Mfree((void *)basepage);
+  }
+  Fdelete("ODDSYM.PRG");
 }
 
 // A program on the GEMDRIVE drive must start whatever the current drive is:
@@ -1143,6 +1308,122 @@ void test_gemdos_keeps_registers(void) {
   Supexec(register_calls_in_supervisor);
 }
 
+// A drive that is not on this machine (not in Drvmap), D: to P:, or -1.
+static int absent_drive(void) {
+  long map = Drvmap();
+  for (int d = 15; d >= 3; d--)
+    if (!(map & (1L << d))) return d;
+  return -1;
+}
+
+static int file_there(const char *name) {
+  int handle = Fopen(name, 0);
+  if (handle >= 0) Fclose(handle);
+  return handle >= 0;
+}
+
+// Frename(0, src, dst) from assembler, with every register set to a known
+// value and a4 to the given name: GEMDRIVE once chose Frename's drive from
+// whatever the caller had in a4, not from the source name. Also checks the
+// call gave the registers back (a0 aside: GEMDOS changes it for user mode).
+static long frename_with_a4(const char *what, const char *src,
+                            const char *dst, const char *a4) {
+  unsigned short call[6] = {0x56,
+                            0,
+                            (unsigned short)((long)src >> 16),
+                            (unsigned short)(long)src,
+                            (unsigned short)((long)dst >> 16),
+                            (unsigned short)(long)dst};
+  char name[96];
+  int kept = TRUE;
+  for (int i = 0; i < 14; i++)
+    regs_before[i] = 0x5A000000L | ((long)(i + 1) << 16) | 0x2460L;
+  regs_before[11] = (long)a4;
+  regs_call_words = (long)call;
+  regs_call_bytes = sizeof(call);
+  gemdos_regs_call();
+  for (int i = 0; i < 14; i++)
+    if (i != 7 && regs_after[i] != regs_before[i]) kept = FALSE;
+  sprintf(name, "%s: registers kept", what);
+  assert_result(name, kept, TRUE);
+  print("%s: %ld\r\n", what, regs_d0);
+  return regs_d0;
+}
+
+// Frename is routed by its source name, as every other call with a name, and
+// never by what the caller left in a4: a4 here names another drive, this
+// drive, or nothing with a drive in it.
+void test_file_rename_routed_by_source_name(void) {
+  int gem_drive = Dgetdrv();
+  int absent = absent_drive();
+  static char a4_this[8], a4_absent[8], src[24], dst[24];
+  static char absent_src[24], absent_dst[24];
+  static const char a4_no_drive[] = "NODRIVE";
+
+  print("=== Frename routed by its source name ===\r\n");
+  assert_result("A drive letter that is not on this machine", absent > 0,
+                TRUE);
+  if (absent <= 0) return;
+  sprintf(a4_this, "%c:\\", 'A' + gem_drive);
+  sprintf(a4_absent, "%c:\\", 'A' + absent);
+  sprintf(src, "%c:\\FRNSRC.TXT", 'A' + gem_drive);
+  sprintf(dst, "%c:\\FRNDST.TXT", 'A' + gem_drive);
+  sprintf(absent_src, "%c:\\FRNDST.TXT", 'A' + absent);
+  sprintf(absent_dst, "%c:\\FRNSRC.TXT", 'A' + absent);
+
+  Fdelete("FRNSRC.TXT");
+  Fdelete("FRNDST.TXT");
+  int handle = Fcreate("FRNSRC.TXT", 0);
+  assert_result("Create FRNSRC.TXT", A_VALID_HANDLE(handle), TRUE);
+  if (handle < 0) return;
+  Fwrite(handle, 6, "SOURCE");
+  Fclose(handle);
+
+  // This drive's names, a4 on a drive that is not there.
+  assert_result("Frename on this drive, a4 on another drive",
+                frename_with_a4("Frename on this drive, a4 another drive", src,
+                                dst, a4_absent),
+                0);
+  assert_result("FRNDST.TXT there after the rename", file_there("FRNDST.TXT"),
+                TRUE);
+  assert_result("FRNSRC.TXT gone after the rename", file_there("FRNSRC.TXT"),
+                FALSE);
+
+  // Names without a drive, this drive current, a4 on another drive.
+  assert_result("Frename of names without a drive, a4 on another drive",
+                frename_with_a4("Frename without a drive, a4 another drive",
+                                "FRNDST.TXT", "FRNSRC.TXT", a4_absent),
+                0);
+  assert_result("FRNSRC.TXT there after the rename back",
+                file_there("FRNSRC.TXT"), TRUE);
+
+  // This drive's names, A: current, a4 on a name without a drive.
+  Dsetdrv(0);
+  long rc = frename_with_a4("Frename on this drive, A: current", src, dst,
+                            a4_no_drive);
+  int after = Dgetdrv();
+  Dsetdrv(gem_drive);
+  assert_result("Frename on this drive with A: current", rc, 0);
+  assert_result("Frename left the current drive alone", after, 0);
+  assert_result("FRNDST.TXT there after the rename with A: current",
+                file_there("FRNDST.TXT"), TRUE);
+
+  // Names on a drive that is not there, a4 on this drive: GEMDOS's answer,
+  // EPTHNF (-34) on TOS 1.04 to 4.04 and EmuTOS alike, and nothing renamed
+  // on this drive.
+  assert_result("Frename on a missing drive, a4 on this drive",
+                frename_with_a4("Frename on a missing drive, a4 this drive",
+                                absent_src, absent_dst, a4_this),
+                -34);
+  assert_result("FRNDST.TXT untouched by the missing drive's rename",
+                file_there("FRNDST.TXT"), TRUE);
+  assert_result("No FRNSRC.TXT from the missing drive's rename",
+                file_there("FRNSRC.TXT"), FALSE);
+
+  Fdelete("FRNSRC.TXT");
+  Fdelete("FRNDST.TXT");
+}
+
 int run_files_tests(int presskey) {
   print("=== GEMDOS Files Test Suite ===\n\r");
 
@@ -1154,9 +1435,12 @@ int run_files_tests(int presskey) {
   if (presskey) press_key("");
   test_fseek_positions();
   if (presskey) press_key("");
+  test_fseek_outside_file();
+  if (presskey) press_key("");
   test_fseek_overwrite_middle();
   if (presskey) press_key("");
   test_open_nonexistent_file();
+  test_open_name_cut_to_8_3();
   if (presskey) press_key("");
   test_write_empty_file();
   if (presskey) press_key("");
@@ -1169,6 +1453,8 @@ int run_files_tests(int presskey) {
   test_overwrite_file();
   if (presskey) press_key("");
   test_delete_file();
+  if (presskey) press_key("");
+  test_delete_errors();
   if (presskey) press_key("");
   test_read_after_write_no_close();
   if (presskey) press_key("");
@@ -1184,9 +1470,13 @@ int run_files_tests(int presskey) {
   if (presskey) press_key("");
   test_file_rename_error_paths();
   if (presskey) press_key("");
+  test_file_rename_routed_by_source_name();
+  if (presskey) press_key("");
   test_fattrib_roundtrip();
   if (presskey) press_key("");
   test_fdatime_roundtrip();
+  if (presskey) press_key("");
+  test_fdatime_set_after_write();
   if (presskey) press_key("");
   test_fdatime_invalid_handle();
   if (presskey) press_key("");
