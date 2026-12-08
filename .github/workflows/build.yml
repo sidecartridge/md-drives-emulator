@@ -36,3 +36,6 @@ jobs:
       env:
         APP_UUID: ${{ secrets.APP_UUID }}
       run: ./build.sh pico_w Release ${APP_UUID:-44444444-4444-4444-8444-444444444444}
+
+    - name: Build the Atari test programs (FSTESTS, FLOPTEST, RTCTEST)
+      run: ./tests/atarist/build.sh "$PWD/tests/atarist" release
