@@ -124,8 +124,11 @@ static void print_machine(void);
    makes in the cartridge firmware. Taken once, in supervisor mode, by
    print_tos_version: $4 cannot be read from user mode. */
 static unsigned short tos_version_word = 0;
+static int emutos = 0;
 
 unsigned short tos_version(void) { return tos_version_word; }
+
+int running_emutos(void) { return emutos; }
 
 void print_tos_version(void) {
   /* Which TOS ran this, so a log says on its own where it comes from. */
@@ -133,6 +136,8 @@ void print_tos_version(void) {
                                   ? (const unsigned short*)0xFC0002L
                                   : (const unsigned short*)0xE00002L;
   tos_version_word = *rom;
+  /* EmuTOS signs its OS header with "ETOS" at offset $2C. */
+  emutos = (*(const long* const*)0x4F2L)[0x2C / 4] == 0x45544F53L;
   print("TOS %x.%02x, GEMDOS %x\r\n", *rom >> 8, *rom & 0xFF,
         (int)Sversion());
   print_machine();

@@ -464,26 +464,6 @@ static int drive_a_is_emulated(void) {
   return ((long)Getbpb(DRIVE_A) & 0xFF0000L) == 0xFA0000L;
 }
 
-static int rom_is_emutos(void);
-
-/* Read once, from supervisor mode: the reset vector is not readable from
-   user mode, and the second pass asks again. */
-static int running_emutos(void) {
-  static int emutos = -1;
-  if (emutos < 0) emutos = rom_is_emutos();
-  return emutos;
-}
-
-/* EmuTOS signs its ROM header with 'ETOS' at +$2C, where Atari's TOS has 0.
-   The ROM is found as print_tos_version finds it; the run is in supervisor
-   mode. */
-static int rom_is_emutos(void) {
-  const long* rom = (*(const unsigned short*)0x4L == 0x00FC)
-                        ? (const long*)0xFC0000L
-                        : (const long*)0xE00000L;
-  return rom[0x2C / 4] == 0x45544F53L;
-}
-
 /* A write to the boot sector is a media change, as TOS's own driver has it:
    its flopwrt marks the drive changed whenever it writes track 0, side 0,
    sector 1, whatever the data, and its getbpb reads the boot sector each time
