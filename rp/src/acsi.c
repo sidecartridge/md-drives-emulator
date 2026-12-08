@@ -3205,6 +3205,19 @@ void __not_in_flash_func(acsi_tick)(void) {
   acsiWriteDirty = false;
 }
 
+void acsi_flush(void) {
+  if (!acsiWriteDirty || !acsiRuntimeImage.isOpen ||
+      acsiRuntimeImage.readOnly) {
+    return;
+  }
+  FRESULT fr = f_sync(&acsiRuntimeImage.file);
+  if (fr != FR_OK) {
+    DPRINTF("ACSI flush f_sync failed (%d)\n", (int)fr);
+    return;
+  }
+  acsiWriteDirty = false;
+}
+
 void __not_in_flash_func(acsi_loop)(TransmissionProtocol *lastProtocol,
                                     uint16_t *payloadPtr) {
   if (((lastProtocol->command_id >> 8) & 0xFF) != APP_ACSIEMUL) {
@@ -3426,10 +3439,7 @@ void __not_in_flash_func(acsi_loop)(TransmissionProtocol *lastProtocol,
         break;
       }
 
-      // Last chunk: byte-swap the assembled sector and flush to SD.
-      CHANGE_ENDIANESS_BLOCK16(
-          memorySharedAddress + ACSIEMUL_IMAGE_BUFFER_OFFSET, recsize);
-
+      // Last chunk: flush the assembled sector to SD.
       FRESULT fr = acsiEnsureRuntimeImageOpen();
       if (fr != FR_OK) {
         DPRINTF("ACSI WRITE open error (%d)\n", (int)fr);
@@ -3448,12 +3458,20 @@ void __not_in_flash_func(acsi_loop)(TransmissionProtocol *lastProtocol,
           (uint64_t)acsiPunInfoStartSectors[driveNumber] +
           ((uint64_t)logicalSector * (uint64_t)physicalSectorCount);
 
+      // Byte-swapped for the write and back after it, so a last chunk run
+      // again writes the same sector: a retry that read the new seed comes
+      // with a new token and runs, and left swapped the buffer's earlier
+      // chunks were swapped twice and written wrong.
+      CHANGE_ENDIANESS_BLOCK16(
+          memorySharedAddress + ACSIEMUL_IMAGE_BUFFER_OFFSET, recsize);
       fr = acsi_image_write_sectors(
           &acsiRuntimeImage, (uint32_t)physicalSector,
           (uint16_t)physicalSectorCount,
           (void *)(uintptr_t)(memorySharedAddress +
                                ACSIEMUL_IMAGE_BUFFER_OFFSET),
           recsize);
+      CHANGE_ENDIANESS_BLOCK16(
+          memorySharedAddress + ACSIEMUL_IMAGE_BUFFER_OFFSET, recsize);
       if (fr != FR_OK) {
         DPRINTF("ACSI WRITE error drive=%c recno=%lu (%d)\n",
                 acsiDriveNumberToLetter(driveNumber),
@@ -3538,10 +3556,7 @@ void __not_in_flash_func(acsi_loop)(TransmissionProtocol *lastProtocol,
         break;
       }
 
-      // Last chunk — byte-swap the full batch and flush in one write.
-      CHANGE_ENDIANESS_BLOCK16(
-          memorySharedAddress + ACSIEMUL_IMAGE_BUFFER_OFFSET, totalBytes);
-
+      // Last chunk — flush the full batch in one write.
       FRESULT fr = acsiEnsureRuntimeImageOpen();
       if (fr != FR_OK) {
         DPRINTF("ACSI WRITE_BATCH open error (%d)\n", (int)fr);
@@ -3574,12 +3589,17 @@ void __not_in_flash_func(acsi_loop)(TransmissionProtocol *lastProtocol,
         break;
       }
 
+      // Swapped for the write and back, as for a single sector above.
+      CHANGE_ENDIANESS_BLOCK16(
+          memorySharedAddress + ACSIEMUL_IMAGE_BUFFER_OFFSET, totalBytes);
       fr = acsi_image_write_sectors(
           &acsiRuntimeImage, (uint32_t)physicalSector,
           (uint16_t)totalPhysical,
           (void *)(uintptr_t)(memorySharedAddress +
                                ACSIEMUL_IMAGE_BUFFER_OFFSET),
           totalBytes);
+      CHANGE_ENDIANESS_BLOCK16(
+          memorySharedAddress + ACSIEMUL_IMAGE_BUFFER_OFFSET, totalBytes);
       if (fr != FR_OK) {
         DPRINTF(
             "ACSI WRITE_BATCH error drive=%c recno=%lu count=%lu (%d)\n",

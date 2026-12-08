@@ -241,6 +241,9 @@ void acsi_preInit(void);
 void __not_in_flash_func(acsi_loop)(TransmissionProtocol *lastProtocol,
                                     uint16_t *payloadPtr);
 void __not_in_flash_func(acsi_tick)(void);
+// Flushes now what acsi_tick() keeps back until the writes go quiet: before
+// the device restarts, which would lose it.
+void acsi_flush(void);
 
 // Boot-time summary callback signature. Called with user-visible lines
 // describing the loaded ACSI image and its detected partitions, so the

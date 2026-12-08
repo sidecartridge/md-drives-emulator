@@ -215,6 +215,11 @@ acsi_start:
     move.l (ACSIEMUL_SHARED_VARIABLES + (SVAR_PUN_INFO_PTR * 4)), d0
     beq.s .acsi_start_skip_pun_ptr
     move.l d0, pun_ptr.w
+    ; The drives into _drvbits now. TOS calls hdv_init after the cartridge has
+    ; started and the hook adds them there again, but EmuTOS never calls
+    ; hdv_init: it scans its own devices before the cartridge runs, and its
+    ; GEMDOS never saw ours.
+    bsr update_drvbits_from_shared_range
 .acsi_start_skip_pun_ptr:
     bsr acsi_rebind_bcb_buffers
     bsr install_hdv_hooks
@@ -434,6 +439,8 @@ acsi_rebind_bcb_buffers:
     sub.l #ACSIEMUL_BCB_POOL_BYTES, d0
     bra .acsi_rebind_base_ok
 .acsi_rebind_base_bad:
+    bsr acsi_rebind_emutos_pool
+    bne .acsi_rebind_have_pool
     trace_rebind_decision #REBIND_SKIP_MEMTOP_ZERO, d1, #ACSIEMUL_BCB_POOL_BYTES
     bra .acsi_rebind_bcb_buffers_done
 .acsi_rebind_base_ok:
@@ -447,10 +454,14 @@ acsi_rebind_bcb_buffers:
     cmp.l 4(a3), d0                 ; the stamp names its own base
     beq.s .acsi_rebind_magic_ok
 .acsi_rebind_no_magic:
-    trace_rebind_decision #REBIND_SKIP_NO_MAGIC, d1, d0
+    move.l d0, d2                   ; the base, for the trace
+    bsr acsi_rebind_emutos_pool
+    bne .acsi_rebind_have_pool
+    trace_rebind_decision #REBIND_SKIP_NO_MAGIC, d1, d2
     bra .acsi_rebind_bcb_buffers_done
 .acsi_rebind_magic_ok:
-    movea.l d0, a4
+.acsi_rebind_have_pool:
+    movea.l a3, a4                  ; a3 = the pool's base
     movea.l bufl.w, a5
     bsr acsi_assign_bcb_list_buffers
     movea.l (bufl+4).w, a5
@@ -459,6 +470,29 @@ acsi_rebind_bcb_buffers:
 
 .acsi_rebind_bcb_buffers_done:
     movem.l (sp)+, d0-d7/a0-a6
+    rts
+
+; EmuTOS runs no cartridge before its GEMDOS starts, so the bit-26 header never
+; reserved the pool there, and its GEMDOS buffers are 512 bytes when it found
+; no hard disk of its own: a partition with larger sectors overflows them. Take
+; the d1 bytes needed from GEMDOS instead. Its buffer list is at bufl and its
+; BCBs keep b_bufr at offset 16, as TOS's do. Z clear and a3 = the block when
+; there is one; d1 and d7 kept.
+acsi_rebind_emutos_pool:
+    movea.l sysbase.w, a0
+    cmp.l #'ETOS', $2C(a0)              ; EmuTOS's signature in its OS header
+    bne.s .acsi_emutos_pool_none
+    move.l d1, -(sp)
+    move.l d1, -(sp)
+    move.w #$48, -(sp)                  ; Malloc
+    trap #1
+    addq.l #6, sp
+    move.l (sp)+, d1
+    movea.l d0, a3
+    tst.l d0
+    rts
+.acsi_emutos_pool_none:
+    moveq #0, d0                        ; Z set: no block
     rts
 
 acsi_count_bcb_list:
@@ -687,16 +721,24 @@ acsi_read_sectors_from_sidecart:
 .acsi_read_sectors_done:
     rts
 
+; A read whose answer does not come in time is sent again, as a write chunk
+; is: one late answer was a read fault to GEMDOS. The RP answers a copy it has
+; already run without running it again (chandler.c).
 acsi_read_sector_from_sidecart:
-    movem.l d1/d2/d4/d6, -(sp)
+    move.w #CMD_RETRIES_COUNT, d7
+.acsi_read_sector_retry:
+    movem.l d1-d7, -(sp)
     move.w d6, d3
     swap d3
     move.w d4, d3
     moveq.l #4, d1
     move.w #CMD_READ_SECTOR, d0
     bsr send_sync_command_to_sidecart
-    movem.l (sp)+, d1/d2/d4/d6          ; CCR preserved — Z reflects send_sync result
-    bne.s .acsi_read_sector_transport_error_trace
+    movem.l (sp)+, d1-d7                ; CCR preserved — Z reflects send_sync result
+    beq.s .acsi_read_sector_transport_ok
+    dbf d7, .acsi_read_sector_retry
+    moveq #EREADF, d0
+    rts
 .acsi_read_sector_transport_ok:
     move.l (ACSIEMUL_SHARED_VARIABLES + (SVAR_RW_STATUS * 4)), d0
     tst.l d0
@@ -745,8 +787,6 @@ acsi_read_sector_from_sidecart:
     dbf d5, .acsi_copy_sector_odd_loop
     clr.l d0
     rts
-.acsi_read_sector_transport_error_trace:
-.acsi_read_sector_transport_error:
 .acsi_read_sector_exit:
     rts
 
@@ -770,7 +810,11 @@ acsi_read_sectors_batch:
     bls.s .acsi_batch_no_clamp
     move.w d7, d5
 .acsi_batch_no_clamp:
-    ; d5.w = batch_count for this iteration. Send to RP.
+    ; d5.w = batch_count for this iteration. Send to RP, again if its answer
+    ; does not come in time (see acsi_read_sector_from_sidecart); every data
+    ; register is taken, so the retries left are counted on the stack.
+    move.w #CMD_RETRIES_COUNT, -(sp)
+.acsi_batch_retry:
     movem.l d1/d2/d4/d5/d6/d7, -(sp)
     move.w d6, d3                            ; d3 = recno
     swap d3
@@ -781,7 +825,14 @@ acsi_read_sectors_batch:
     move.w #CMD_READ_SECTOR_BATCH, d0
     bsr send_sync_command_to_sidecart
     movem.l (sp)+, d1/d2/d4/d5/d6/d7        ; CCR preserved
-    bne.s .acsi_batch_error
+    beq.s .acsi_batch_sent
+    subq.w #1, (sp)
+    bpl.s .acsi_batch_retry
+    addq.l #2, sp
+    moveq #EREADF, d0
+    rts
+.acsi_batch_sent:
+    addq.l #2, sp                            ; an address register: CCR untouched
     move.l (ACSIEMUL_SHARED_VARIABLES + (SVAR_RW_STATUS * 4)), d0
     tst.l d0
     bne.s .acsi_batch_exit
@@ -835,7 +886,6 @@ acsi_read_sectors_batch:
     bgt .acsi_batch_loop                     ; more sectors to read
     clr.l d0
     rts
-.acsi_batch_error:
 .acsi_batch_exit:
     rts
 
