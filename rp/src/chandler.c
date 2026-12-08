@@ -14,6 +14,19 @@
 static TransmissionProtocol pendingProtocol;
 static bool protocolPending = false;
 
+// The last command run and the answer it got. A send that timed out on the ST
+// is sent again with the same token, since the seed only moves when the RP
+// answers; by then the RP may have run the first copy, and the ST taken that
+// answer and gone on. Running the second copy as well raced the ST: an ACSI
+// read filled the image buffer again while the ST was copying it. A command
+// identical to the last one run, token included, is answered again instead.
+static TransmissionProtocol lastRunProtocol;
+static bool lastRunValid = false;
+static uint64_t lastRunAnswer = 0;
+// A command queued over SWD (debug builds) carries whatever token was typed:
+// two the same in a row are two commands.
+static bool pendingInjected = false;
+
 static uint32_t incrementalCmdCount = 0;
 
 static uintptr_t memorySharedAddress = 0;
@@ -29,6 +42,22 @@ static inline void __not_in_flash_func(chandler_clear_pending_protocol)(void) {
   pendingProtocol.bytes_read = 0;
   pendingProtocol.final_checksum = 0;
   protocolPending = false;
+  pendingInjected = false;
+}
+
+static inline bool __not_in_flash_func(chandler_pending_is_last_run)(void) {
+  if (!lastRunValid || pendingInjected) {
+    return false;
+  }
+  if ((lastRunProtocol.command_id != pendingProtocol.command_id) ||
+      (lastRunProtocol.payload_size != pendingProtocol.payload_size) ||
+      (lastRunProtocol.final_checksum != pendingProtocol.final_checksum)) {
+    return false;
+  }
+  // The payload starts with the token.
+  return memcmp(lastRunProtocol.payload, pendingProtocol.payload,
+                tprotocol_clamp_payload_size(pendingProtocol.payload_size)) ==
+         0;
 }
 
 static inline bool __not_in_flash_func(chandler_protocol_matches_pending)(
@@ -54,6 +83,7 @@ void __not_in_flash_func(chandler_init)() {
   memoryRandomTokenSeedAddress =
       memorySharedAddress + CHANDLER_RANDOM_TOKEN_SEED_OFFSET;
   chandler_clear_pending_protocol();
+  lastRunValid = false;
 }
 
 /**
@@ -128,6 +158,7 @@ bool chandler_injectProtocol(uint16_t commandId, const uint16_t *payload,
   memset(pendingProtocol.payload, 0, sizeof(pendingProtocol.payload));
   memcpy(pendingProtocol.payload, payload, (size + 1u) & ~1u);
   protocolPending = true;
+  pendingInjected = true;
   DPRINTF("Injected command %04x (%u bytes)\n", commandId, (unsigned int)size);
   return true;
 }
@@ -179,6 +210,19 @@ void __not_in_flash_func(chandler_loop)() {
   //         pendingProtocol.command_id, pendingProtocol.payload_size,
   //         randomToken, pendingProtocol.final_checksum);
 
+  if (chandler_pending_is_last_run()) {
+    DPRINTF("Command %04x sent again (token %08lX): answered, not run\n",
+            commandId, (unsigned long)randomToken);
+    TPROTO_SET_RANDOM_TOKEN64(memoryRandomTokenAddress, lastRunAnswer);
+    chandler_clear_pending_protocol();
+    return;
+  }
+  // As it came, before a handler can change it.
+  lastRunValid = false;
+  if (!pendingInjected) {
+    tprotocol_copy_safely(&lastRunProtocol, &pendingProtocol);
+  }
+
   // Jump the random token
   TPROTO_NEXT32_PAYLOAD_PTR(payloadPtr);
 
@@ -221,9 +265,9 @@ void __not_in_flash_func(chandler_loop)() {
   // DPRINTF("Command %x executed.IncrementalCmdCount: %x.",
   //         lastProtocol.command_id, incrementalCmdCount);
   incrementalCmdCount++;
-  TPROTO_SET_RANDOM_TOKEN64(
-      memoryRandomTokenAddress,
-      (((uint64_t)incrementalCmdCount) << 32) | randomToken);
+  lastRunAnswer = (((uint64_t)incrementalCmdCount) << 32) | randomToken;
+  TPROTO_SET_RANDOM_TOKEN64(memoryRandomTokenAddress, lastRunAnswer);
+  lastRunValid = !pendingInjected;
 
   chandler_clear_pending_protocol();
 #if defined(CYW43_WL_GPIO_LED_PIN)
