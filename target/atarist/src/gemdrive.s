@@ -754,6 +754,7 @@ exec_trapped_handler:
     move.l 10(a0),a5                     ; get the fpname address
     move.l 14(a0),a6                    ; get the new fpname address
 
+    movea.l a5,a4                        ; detect the drive from the source pathname
     detect_emulated_drive_letter         ; If not, exec_old_handler the code. Otherwise continue with the code
 
     lea -256(sp), sp
