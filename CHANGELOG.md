@@ -1,7 +1,7 @@
 # Changelog
 
-## v1.2.2 (not released yet)
-A fix for v1.2.1.
+## v1.2.2 (2026-12-09)
+A fix for v1.2.1. Tested on an ST, a Mega ST, a Mega STE and a Falcon, with TOS 1.04, 1.62, 2.06 and 4.04 and with EmuTOS 1.4.
 
 ### Fixes
 - **With ACSI off, programs get all their memory back**: v1.2.1 kept 34 KB for the ACSI hard disk's buffers from the moment the computer was switched on until the first reset, even with ACSI off. Every program loaded higher in memory, and some games that load at fixed addresses reset the computer (Legend, D-Bug 54A).
