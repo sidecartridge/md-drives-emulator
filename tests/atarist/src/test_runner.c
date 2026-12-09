@@ -143,6 +143,48 @@ void print_tos_version(void) {
   print_machine();
 }
 
+/* The cartridge's ACSI setting, the pool's size and the stamp its pre-GEMDOS
+   header leaves at the pool's base (target/atarist/src/main.s): the magic,
+   then the base itself. */
+#define ACSI_SVAR_ENABLED (*(volatile unsigned long*)0xFAA408L)
+#define ACSI_ON 0xFFFFFFFFUL
+#define ACSI_OFF 0xDEAD0000UL
+#define ACSI_POOL_BYTES (34UL * 1024UL)
+#define ACSI_POOL_MAGIC 0xAC514BCBUL
+
+void check_acsi_buffer_pool(void) {
+  /* Only this cartridge: its header starts with the magic and names its
+     first application TERM. Hatari's own (its GEMDOS drive) leaves
+     $FFFFFFFF where the ACSI setting would be. */
+  const volatile unsigned long* cart = (const volatile unsigned long*)0xFA0000L;
+  if (cart[0] != 0xABCDEF42UL || cart[6] != 0x5445524DUL) {
+    print("ACSI buffer pool: not checked, no Multi-device cartridge\r\n");
+    return;
+  }
+  unsigned long setting = ACSI_SVAR_ENABLED;
+  unsigned long membot = *(volatile unsigned long*)0x432L;
+  unsigned long base = membot - ACSI_POOL_BYTES;
+  int pool = FALSE;
+  /* Below $8800 there is no room for it (and base would wrap). */
+  if (membot > ACSI_POOL_BYTES && (base & 1) == 0) {
+    const volatile unsigned long* stamp = (const volatile unsigned long*)base;
+    pool = stamp[0] == ACSI_POOL_MAGIC && stamp[1] == base;
+  }
+  print("ACSI %s, _membot $%06lx, ACSI buffer pool below it: %s\r\n",
+        setting == ACSI_ON ? "on" : setting == ACSI_OFF ? "off" : "unknown",
+        membot, pool ? "yes" : "no");
+  if (setting == ACSI_OFF) {
+    if (emutos || (tos_version_word >= 0x0104 && tos_version_word <= 0x0206))
+      assert_result("With ACSI off, no memory is reserved for its buffers",
+                    pool, FALSE);
+  } else if (setting == ACSI_ON) {
+    /* EmuTOS gives ACSI its buffers with Malloc, not below _membot. */
+    if (!emutos && tos_version_word >= 0x0104 && tos_version_word <= 0x0206)
+      assert_result("With ACSI on, its buffers are reserved below _membot",
+                    pool, TRUE);
+  }
+}
+
 /* The Mega STE's speed and cache register: bit 0 the cache, bit 1 16 MHz.
    The hardware keeps the cache off at 8 MHz. It exists on no other machine,
    where reading it is a bus error, so the machine cookie decides first. */

@@ -72,6 +72,7 @@ static int run() {
   print("conterm: $%02x\r\n", conterm);
   assert_result("conterm's bit 3 is clear, as TOS leaves it",
                 (conterm & 0x08) == 0, TRUE);
+  check_acsi_buffer_pool();
 
   // Show the current drive
   print("Current drive: %c:\r\n", 'A' + Dgetdrv());
