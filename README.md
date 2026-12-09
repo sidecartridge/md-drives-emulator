@@ -112,7 +112,7 @@ It is disabled by default.
 
 **Coexistence with real ACSI hardware.** The emulated drives can sit beside a real hard disk on the ACSI port, run by its own driver (PPDRIVER, HDDRIVER, AHDI): pick a starting drive letter after the ones the real driver takes, and both sets appear in TOS. The emulated drives are not on the ACSI bus, so they have no ACSI ID: their `pun_info` entries say "no physical unit" (`$FF`), and a real driver loaded from the real disk replaces that table with its own. Tested on TOS 1.04 with a real disk as `C:`–`E:` and the emulated one from `F:`.
 
-When ACSI is **enabled** in the setup screen, the emulator also reserves a small RAM pool (~34 KB) under `_membot` on boot so TOS can rebind its buffer control blocks to the larger logical sector sizes used by the image. If ACSI is **disabled** in the setup menu, that reservation stays until the next time you reset the computer.
+When ACSI is **enabled** in the setup screen, the emulator also reserves a small RAM pool (~34 KB) under `_membot` on boot so TOS can rebind its buffer control blocks to the larger logical sector sizes used by the image. With ACSI off nothing is reserved. If you turn ACSI on or off in the setup menu, the computer resets once when you leave the menu, so the memory matches the setting (TOS 1.04 to 2.06; on TOS 3 and 4, which ACSI does not support, turning it off there keeps the pool until the next reset). EmuTOS needs no reset: it takes the buffers from its own memory when ACSI starts.
 
 The GEMDrive drive letter and the ACSI starting drive letter are checked for conflicts at save time.
 
@@ -124,7 +124,7 @@ The companion tool for building AHDI / PPDRIVER / HDDRIVER images compatible wit
 
 | Command | Description |
 |---------|-------------|
-| **A[C]SI Enabled** | Enable or disable ACSI block-device emulation. Turning it off leaves the BCB RAM pool reserved until the next reset. |
+| **A[C]SI Enabled** | Enable or disable ACSI block-device emulation. Changing it resets the computer once when you leave the menu (TOS 1.04 to 2.06), so the RAM pool is reserved exactly when ACSI is on. |
 | **[I]mage** | Select the hard disk image file on the microSD card to mount. The internal browser navigates the microSD card so you can pick any regular file. |
 | **Dri[v]e** | Choose the starting drive letter for the first announced partition (`C:` to `P:`). Subsequent partitions take consecutive letters. Must not overlap with the GEMDrive drive letter when both are enabled. |
 
@@ -345,6 +345,10 @@ If you want file logging enabled in the test binary, pass any non-empty third ar
 ### Running the tests
 
 Launch `FSTESTS.TOS` from the Atari desktop while GEMDRIVE is active and pointing to a writable test folder.
+
+Keep a disk in drive A: (an emulated one will do). Some tests make A: the current drive, and with
+no disk there the desktop stops the run at its "Drive A: is not responding" alert. Started from the
+AUTO folder (below), TOS returns the error to the test instead and the run goes on.
 
 The program prints:
 

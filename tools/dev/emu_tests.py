@@ -9,8 +9,14 @@ that is a folder made fresh for the run. Nothing else is needed, no card and
 no ST, but nothing is timed: the bus and sign-off stay on the device.
 
 Usage:
-    tools/dev/emu_tests.py [--harness fstests|floptest|rtctest ...]
+    tools/dev/emu_tests.py [--harness fstests|floptest|rtctest|membot ...]
                            [--tos 1.04 ...] [--timeout SECONDS]
+
+--harness membot checks the memory the cartridge keeps from programs: _membot
+after boot against the same TOS with no cartridge, with ACSI off, on, and
+turned on and off in the setup menu (keys sent through Hatari's command
+fifo); ACSI's buffer pool must be there exactly when ACSI is on, and a change
+in the menu costs one reset on TOS 1.04-2.06 and none elsewhere.
 
 Each run leaves its card, flash and Hatari output in
 tools/dev/logs/emu/<harness>-<TOS>/. Exit status 1 if a test fails or a run
@@ -19,6 +25,7 @@ does not finish. A failure EmuMD cannot help is listed as a limit, by name
 """
 import argparse
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -246,13 +253,151 @@ def run(name, disk, version, tos_dir, seed, timeout):
     return parse_log(log, harness["banner"]), log
 
 
+MEMBOT_RUN = "membot"
+ACSI_POOL_BYTES = 34 * 1024  # ACSIEMUL_BCB_POOL_BYTES in main.s and acsi.s
+MEMBOT_VBL = 6000  # past the setup screen, a reset and the desktop's start
+MENU_KEY_DELAY = 1.5  # seconds after start: the setup screen is up by then
+MEMBOT_TIMEOUT = 900  # seconds for one boot: a Falcon under load is slow
+
+
+def membot_output(work):
+    """What a boot has said: mdfw's log is written line by line, its own
+    output (and Hatari's, run alone) as it comes."""
+    text = ""
+    for name in ("out.txt", "hatari.log"):
+        path = os.path.join(work, name)
+        if os.path.exists(path):
+            with open(path, errors="replace") as handle:
+                text += handle.read()
+    return text
+
+
+def membot_boot(version, tos_dir, seed, work, settings=None, keys=()):
+    """Boots TOS (with the plugin unless settings is None) and returns
+    (_membot at MEMBOT_VBL, the resets after power-on), or (None, None).
+    keys are typed into the setup screen."""
+    image, machine = TOS_IMAGES[version]
+    tos = os.path.join(tos_dir, image)
+    with open(tos, "rb") as handle:
+        reset_pc = int.from_bytes(handle.read()[4:8], "big")
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(os.path.join(work, "sd", "hd"))
+    dump = os.path.join(work, "dump.ini")
+    with open(dump, "w") as handle:
+        handle.write("m $432-$436\n")
+    parse = os.path.join(work, "parse.ini")
+    with open(parse, "w") as handle:
+        # Power-on starts at the reset entry without matching: each hit is a
+        # reset.
+        handle.write("b pc = $%x :trace\nb VBL = %d :once :quiet :file %s\n"
+                     % (reset_pc, MEMBOT_VBL, dump))
+    fifo = os.path.join(work, "cmd.fifo")
+    debugger = ["--parse", parse, "--cmd-fifo", fifo]
+    if settings is None:
+        env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy",
+                   HOME=work)
+        command = [HATARI, "--sound", "off", "--fast-boot", "on",
+                   "--fast-forward", "on", "--tos", tos, "--machine", machine,
+                   "--memsize", MEMSIZE] + debugger
+    else:
+        env = ENV
+        flash = os.path.join(work, "flash.bin")
+        with open(seed, "rb") as handle:
+            contents = md_settings.set_values(handle.read(), settings)
+        with open(flash, "wb") as handle:
+            handle.write(contents)
+        command = mdfw_run(tos, machine, work, flash,
+                           ("--frames", "100000000", "--timeout",
+                            str(MEMBOT_TIMEOUT)))
+        command += debugger
+    out_path = os.path.join(work, "out.txt")
+    with open(out_path, "w") as out:
+        process = subprocess.Popen(command, env=env, stdout=out,
+                                   stderr=subprocess.STDOUT,
+                                   start_new_session=True)
+        if keys:
+            for _ in range(100):
+                if os.path.exists(fifo):
+                    break
+                time.sleep(0.1)
+            time.sleep(MENU_KEY_DELAY)
+            for key in keys:
+                with open(fifo, "w") as handle:
+                    handle.write("hatari-event keypress %s\n" % key)
+                time.sleep(1)
+        # Hatari stays in its debugger after the dump: end it once the value
+        # is out.
+        dumped = re.compile(r"^00000432: ((?:[0-9a-f]{2} ){4})", re.M)
+        deadline = time.time() + MEMBOT_TIMEOUT
+        while time.time() < deadline and process.poll() is None:
+            if dumped.search(membot_output(work)):
+                break
+            time.sleep(1)
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:  # the group is gone already
+            pass
+        process.wait()
+    text = membot_output(work)
+    found = dumped.search(text)
+    if not found:
+        return None, None
+    hits = re.findall(r"breakpoint condition\(s\) matched (\d+) times", text)
+    return (int(found.group(1).replace(" ", ""), 16),
+            max(int(hit) for hit in hits) if hits else 0)
+
+
+def membot_checks(version, tos_dir, seed):
+    """Every case on one TOS. Returns the failures, printing each case."""
+    work = os.path.join(LOGS, "%s-%s" % (MEMBOT_RUN, version))
+    resetting = version in ("1.04", "1.06", "1.62", "2.06")
+    base = dict(SETTINGS, GEMDRIVE_ENABLED="false")
+    off, on = dict(base, ACSI_ENABLED="false"), dict(base, ACSI_ENABLED="true")
+    bare, _ = membot_boot(version, tos_dir, seed, os.path.join(work, "nocart"))
+    if bare is None:
+        return ["no _membot without the cartridge"]
+    print("  no cartridge: _membot $%06x" % bare, flush=True)
+    # The header reserves on every TOS that runs it, all but EmuTOS (which
+    # Mallocs ACSI's buffers); a change in the menu resets on 1.04-2.06 only.
+    header = "none" if version == "EmuTOS" else "pool"
+    cases = [  # name, settings, keys, expected memory, expected resets
+        ("ACSI off", off, (), "none", 0),
+        ("ACSI on", on, (), header, 0),
+        ("ACSI turned on in the menu", off, ("c", "e"),
+         "pool" if resetting else "none", 1 if resetting else 0),
+        ("ACSI turned off in the menu", on, ("c", "e"),
+         "none" if resetting else header, 1 if resetting else 0),
+    ]
+    failures = []
+    for name, settings, keys, memory, resets in cases:
+        tag = name.lower().replace(" ", "-")
+        membot, hits = membot_boot(version, tos_dir, seed,
+                                   os.path.join(work, tag), settings, keys)
+        if membot is None:
+            failures.append("%s: no _membot" % name)
+            print("  %s: no _membot" % name)
+            continue
+        kept = membot - bare
+        got = ("none" if kept == 0 else
+               "pool" if ACSI_POOL_BYTES <= kept <= ACSI_POOL_BYTES + 3 else
+               "%d bytes" % kept)
+        good = got == memory and hits == resets
+        print("  %s %s: _membot $%06x, %s kept, %d reset(s) (expected %s, %d)"
+              % ("OK  " if good else "FAIL", name, membot, got, hits, memory,
+                 resets), flush=True)
+        if not good:
+            failures.append(name)
+    return failures
+
+
 def main():
     global ACSI_MB
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--harness", action="append",
-                        choices=list(HARNESSES) + [ACSI_RUN],
+                        choices=list(HARNESSES) + [ACSI_RUN, MEMBOT_RUN],
                         help="repeatable; default all of them. %s is FSTESTS "
-                        "from an ACSI image as C:, GEMDRIVE off" % ACSI_RUN)
+                        "from an ACSI image as C:, GEMDRIVE off; %s the memory "
+                        "kept for ACSI's buffers" % (ACSI_RUN, MEMBOT_RUN))
     parser.add_argument("--tos", action="append", metavar="VERSION",
                         help="a TOS of %s (repeatable; default 1.04)"
                         % ", ".join(TOS_IMAGES))
@@ -267,7 +412,11 @@ def main():
     seed = make_seed(args.tos_dir)
     ok = True
     for version in args.tos or ["1.04"]:
-        for name in args.harness or list(HARNESSES) + [ACSI_RUN]:
+        for name in args.harness or list(HARNESSES) + [ACSI_RUN, MEMBOT_RUN]:
+            if name == MEMBOT_RUN:
+                print("MEMBOT, TOS %s" % version, flush=True)
+                ok = not membot_checks(version, args.tos_dir, seed) and ok
+                continue
             for disk in FLOPTEST_DISKS if name == "floptest" else [None]:
                 print("%s%s, TOS %s" % (name.upper(), " " + disk if disk else "",
                                         version), flush=True)

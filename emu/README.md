@@ -43,11 +43,17 @@ tests/atarist/build.sh "$PWD/tests/atarist" release log   # with STCMD_NO_TTY=1,
 tools/dev/emu_tests.py                                    # everything, TOS 1.04
 tools/dev/emu_tests.py --harness fstests-acsi --tos 2.06  # FSTESTS from an ACSI image, on a Mega STE
 tools/dev/emu_tests.py --harness fstests-acsi --tos EmuTOS --acsi-mb 128  # a PPDRIVER image, 4 KB sectors
+tools/dev/emu_tests.py --harness membot --tos 1.62     # memory kept for ACSI's buffers
 ```
 
 Each run makes its own card and flash in `tools/dev/logs/emu/<harness>-<TOS>/` and writes every
 driver's setting to that flash. `fstests` and `floptest` run from GEMDRIVE's C:, `fstests-acsi` from
 an image with GEMDRIVE off, and `rtctest` with Wi-Fi on, reaching NTP through this computer's network.
+`membot` runs no program: it reads `_membot` once the desktop is up, with no cartridge, then with
+ACSI off, on, and turned on and off in the setup menu (keys typed through Hatari's command fifo),
+and counts the resets. ACSI's 34 KB buffer pool must be there exactly when ACSI is on (EmuTOS takes
+it with `Malloc` instead), and a change in the menu costs one reset on TOS 1.04-2.06 and none
+elsewhere.
 
 What does not count as a failure is listed by name in `emu_tests.py`: what EmuMD's FatFs cannot do,
 being a thin layer over the computer's files (no file locks, no hidden bit, no file dates), and what

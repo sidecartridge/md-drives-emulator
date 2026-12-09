@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.2.2 (not released yet)
+A fix for v1.2.1.
+
+### Fixes
+- **With ACSI off, programs get all their memory back**: v1.2.1 kept 34 KB for the ACSI hard disk's buffers from the moment the computer was switched on until the first reset, even with ACSI off. Every program loaded higher in memory, and some games that load at fixed addresses reset the computer (Legend, D-Bug 54A).
+- **Turning ACSI on or off in the setup screen resets the computer once** when you leave the menu, so the memory for its buffers is set aside exactly when ACSI is on (TOS 1.04 to 2.06; EmuTOS, where ACSI works as in v1.2.1, needs no reset).
+
+---
+
 ## v1.2.1 (2026-12-08)
 A maintenance release. The emulated hard disk now answers programs the way TOS does in more places, the ACSI hard disk works under EmuTOS, and a few things that could stop a game are fixed. Tested on an ST, a Mega ST, a Mega STE and a Falcon, with TOS 1.04, 1.62, 2.06 and 4.04 and with EmuTOS 1.4.
 

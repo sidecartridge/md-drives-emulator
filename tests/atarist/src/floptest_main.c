@@ -28,6 +28,7 @@ static int run(void) {
         'A' + booted_from_drive());
   print_tos_version();
   mega_ste_setup();
+  check_acsi_buffer_pool();
   print_clock("supervisor mode");
   /* The physical drives TOS counted at boot (its hdv_boot recounts them after
      the cartridge has started). */
