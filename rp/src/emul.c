@@ -2243,6 +2243,9 @@ void __not_in_flash_func(emul_start)() {
   //
   // Copy the terminal firmware to RAM
   COPY_FIRMWARE_TO_RAM((uint16_t *)target_firmware, target_firmware_length);
+  // Before the ST can read it: with ACSI off its pre-GEMDOS header must find
+  // the "off" mark, or it keeps 34 KB of buffers from every program.
+  acsi_markOffBeforeBoot();
 
   // Initialize the terminal emulator PIO programs
   // The communication between the remote (target) computer and the RP2040

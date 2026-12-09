@@ -2996,6 +2996,16 @@ static void acsiRunImageTests(void) {
   acsi_image_close(&context);
 }
 
+void acsi_markOffBeforeBoot(void) {
+  // On: 0, and the ST reserves the pool. Written either way: the window's RAM
+  // is not cleared when the RP restarts, and an earlier session's mark would
+  // still be there.
+  SET_SHARED_PRIVATE_VAR(ACSIEMUL_SVAR_ENABLED,
+                         acsiIsEnabledSetting() ? 0u : 0xDEAD0000u,
+                         (uintptr_t)&__rom_in_ram_start__,
+                         ACSIEMUL_SHARED_VARIABLES_OFFSET);
+}
+
 void acsi_preInit(void) {
   bool enabled = false;
   uint8_t firstDrive = 2u;  // 'C'
