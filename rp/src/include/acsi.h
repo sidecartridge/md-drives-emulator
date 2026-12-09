@@ -238,6 +238,10 @@ FRESULT acsi_parse_fat16_geometry(AcsiImageContext *context,
 
 void __not_in_flash_func(acsi_init)();
 void acsi_preInit(void);
+// Tells the ST that ACSI is off before it can boot, from the saved setting:
+// its pre-GEMDOS header then reserves no buffer pool. Call after the firmware
+// is copied to the cartridge window and before the window is served.
+void acsi_markOffBeforeBoot(void);
 void __not_in_flash_func(acsi_loop)(TransmissionProtocol *lastProtocol,
                                     uint16_t *payloadPtr);
 void __not_in_flash_func(acsi_tick)(void);

@@ -68,6 +68,12 @@ unsigned short tos_version(void);
 /* Whether the TOS is EmuTOS, once print_tos_version has run. */
 int running_emutos(void);
 
+/* The ACSI hard disk's 34 KB buffer pool is below _membot exactly when ACSI
+   is on, as the device's ACSI setting says. Checked on TOS 1.04-2.06 and
+   EmuTOS, where the cartridge makes it so; printed elsewhere. Supervisor
+   mode, after print_tos_version. */
+void check_acsi_buffer_pool(void);
+
 /* On a Mega STE, the CPU speed and cache the run asks for in \MSTE.INF on
    the current drive - "8", "16" or "16C" - and a line with what the machine
    runs at. Supervisor mode. end_of_run() logs it again. */

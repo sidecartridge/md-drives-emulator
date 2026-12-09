@@ -44,6 +44,7 @@ POOLFIX 			equ $FA4C00 ; GEMDOS pool fix (TOS 1.04 and 1.06)
 ; constant on the ACSI side (acsi.s).
 ACSIEMUL_BCB_POOL_BYTES		equ (32*1024+2*1024)
 ACSIEMUL_SVAR_ENABLED_ADDR	equ $FAA408
+ACSIEMUL_SVAR_ENABLED_VALUE	equ $FFFFFFFF
 ACSIEMUL_SVAR_DISABLED_VALUE equ $DEAD0000
 ACSIEMUL_BCB_MAGIC			equ $AC514BCB
 
@@ -366,6 +367,51 @@ boot_gem:
 
 rom_function:
 	restore_conterm		; the drivers and the boot sector see TOS's setting
+	; The ACSI buffer pool must be reserved exactly when ACSI is on. The RP
+	; marks ACSI off before the ST boots, from the saved setting, so the
+	; pre-GEMDOS header gets it right unless the setting changed in the setup
+	; menu: turned on with no pool, or turned off with the pool held. Then one
+	; warm reset, and that boot's header sees the new setting. Only on TOS
+	; 1.04-2.06, where ACSI works and the header runs (EmuTOS takes its pool
+	; with Malloc; two Falcons hang around a second boot). The boot after the
+	; reset matches, so this cannot repeat.
+	move.l $4F2.w, a0					; _sysbase: the OS header
+	cmp.l #'ETOS', $2C(a0)
+	beq.s .rom_function_pool_ok
+	move.w 2(a0), d0					; os_version
+	cmp.w #$0104, d0
+	blo.s .rom_function_pool_ok
+	cmp.w #$0206, d0
+	bhi.s .rom_function_pool_ok
+	moveq #0, d1						; d1: 1 when the pool is there
+	move.l $432.w, d0					; _membot
+	sub.l #ACSIEMUL_BCB_POOL_BYTES, d0	; the pool's base, if it was reserved
+	btst #0, d0
+	bne.s .rom_function_pool_known		; odd: no pool there (and no long read)
+	movea.l d0, a0
+	cmp.l #ACSIEMUL_BCB_MAGIC, (a0)		; stamped by the header as acsi.s checks it
+	bne.s .rom_function_pool_known
+	cmp.l 4(a0), d0
+	bne.s .rom_function_pool_known
+	moveq #1, d1
+.rom_function_pool_known:
+	cmp.l #ACSIEMUL_SVAR_ENABLED_VALUE, ACSIEMUL_SVAR_ENABLED_ADDR
+	bne.s .rom_function_acsi_not_on
+	tst.w d1
+	beq.s .rom_function_reset			; on, and no pool
+	bra.s .rom_function_pool_ok
+.rom_function_acsi_not_on:
+	cmp.l #ACSIEMUL_SVAR_DISABLED_VALUE, ACSIEMUL_SVAR_ENABLED_ADDR
+	bne.s .rom_function_pool_ok
+	tst.w d1
+	beq.s .rom_function_pool_ok			; off, and no pool
+.rom_function_reset:
+	clr.l $420.w						; memvalid
+	clr.l $43A.w						; memval2
+	clr.l $51A.w						; memval3
+	move.l $4.w, a0
+	jmp (a0)
+.rom_function_pool_ok:
 	; Place here your driver code
 	; The pool fix must see the ROM's GEMDOS entry, so it goes before any
 	; driver hooks the GEMDOS trap.
