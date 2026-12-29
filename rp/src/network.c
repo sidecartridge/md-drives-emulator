@@ -324,6 +324,39 @@ int network_initChipOnly() {
 }
 #endif
 
+// Bringing an interface up makes the driver go back to its default power
+// saving, so this is called again after every restart of the interface.
+static void network_setPowerManagement(void) {
+  // Setting the power management
+  uint32_t pmValue = NETWORK_POWER_MGMT_DISABLED;  // 0: Disable PM
+  SettingsConfigEntry *pmEntry =
+      settings_find_entry(gconfig_getContext(), PARAM_WIFI_POWER);
+  if (pmEntry != NULL) {
+    pmValue = strtoul(pmEntry->value, NULL, HEX_BASE);
+  }
+  if (pmValue < NETWORK_POWER_MGMT_MAX_OPTIONS) {
+    switch (pmValue) {
+      case 0:
+        pmValue = NETWORK_POWER_MGMT_DISABLED;  // DISABLED_PM
+        break;
+      case 1:
+        pmValue = CYW43_PERFORMANCE_PM;  // PERFORMANCE_PM
+        break;
+      case 2:
+        pmValue = CYW43_AGGRESSIVE_PM;  // AGGRESSIVE_PM
+        break;
+      case 3:
+        pmValue = CYW43_DEFAULT_PM;  // DEFAULT_PM
+        break;
+      default:
+        pmValue = CYW43_NO_POWERSAVE_MODE;  // NO_POWERSAVE_MODE
+        break;
+    }
+  }
+  DPRINTF("Setting power management to: %08x\n", pmValue);
+  cyw43_wifi_pm(&cyw43_state, pmValue);
+}
+
 /**
  * @brief Initialize the WiFi network with the specified mode.
  *
@@ -414,34 +447,7 @@ int network_wifiInit(wifi_mode_t mode) {
     wifiCurrentMode = WIFI_MODE_AP;
   }
 
-  // Setting the power management
-  uint32_t pmValue = NETWORK_POWER_MGMT_DISABLED;  // 0: Disable PM
-  SettingsConfigEntry *pmEntry =
-      settings_find_entry(gconfig_getContext(), PARAM_WIFI_POWER);
-  if (pmEntry != NULL) {
-    pmValue = strtoul(pmEntry->value, NULL, HEX_BASE);
-  }
-  if (pmValue < NETWORK_POWER_MGMT_MAX_OPTIONS) {
-    switch (pmValue) {
-      case 0:
-        pmValue = NETWORK_POWER_MGMT_DISABLED;  // DISABLED_PM
-        break;
-      case 1:
-        pmValue = CYW43_PERFORMANCE_PM;  // PERFORMANCE_PM
-        break;
-      case 2:
-        pmValue = CYW43_AGGRESSIVE_PM;  // AGGRESSIVE_PM
-        break;
-      case 3:
-        pmValue = CYW43_DEFAULT_PM;  // DEFAULT_PM
-        break;
-      default:
-        pmValue = CYW43_NO_POWERSAVE_MODE;  // NO_POWERSAVE_MODE
-        break;
-    }
-  }
-  DPRINTF("Setting power management to: %08x\n", pmValue);
-  cyw43_wifi_pm(&cyw43_state, pmValue);
+  network_setPowerManagement();
   return 0;
 }
 #endif
@@ -629,6 +635,7 @@ wifi_sta_conn_process_status_t network_wifiStaConnect() {
   // Set the STA mode interface mode
   struct netif *nif = &cyw43_state.netif[CYW43_ITF_STA];
   network_resetStaInterface(nif);
+  network_setPowerManagement();
 
   SettingsConfigEntry *hostnameEntry =
       settings_find_entry(gconfig_getContext(), PARAM_HOSTNAME);
