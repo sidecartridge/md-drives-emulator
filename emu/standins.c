@@ -45,10 +45,11 @@ void select_poll(void) {
 /* USB mass storage: no USB host is ever connected. */
 bool usb_mass_init(void) { return false; }
 bool usb_mass_start(void) { return false; }
+void usb_mass_stop(void) {}
 bool usb_mass_get_mounted(void) { return false; }
+bool usb_mass_card_changed(void) { return false; }
 void usb_mass_poll(void) {}
 void tud_task(void) {}
-bool tud_disconnect(void) { return true; }
 
 /* A file's date and time, set by GEMDRIVE only: left as the host has it. */
 FRESULT f_utime(const TCHAR *path, const FILINFO *fno) {

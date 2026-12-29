@@ -12,11 +12,12 @@
 
 bool usb_mass_init(void);
 bool usb_mass_start(void);
+void usb_mass_stop(void);
 bool usb_mass_get_mounted(void);
+bool usb_mass_card_changed(void);
 void usb_mass_poll(void);
 
-/* TinyUSB's device task and disconnect, which emul.c calls. */
+/* TinyUSB's device task, which emul.c calls. */
 void tud_task(void);
-bool tud_disconnect(void);
 
 #endif

@@ -33,6 +33,7 @@
 #include "usb_mass.h"
 
 #define SLEEP_LOOP_MS 100
+#define USB_CABLE_READ_MS 250
 
 enum {
   APP_EMULATION_RUNTIME = 0,  // Emulation during runtime
