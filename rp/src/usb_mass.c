@@ -79,6 +79,16 @@ static bool usb_mass_chunk_aligned(uint32_t offset, uint32_t bufsize) {
          bufsize <= sizeof(chunk_buf);
 }
 
+// Sector by sector: a read of several sectors ends with the card's stop
+// command (CMD12), and a card can stay busy for good after one.
+static DRESULT usb_mass_read(uint8_t *buf, uint32_t lba, uint32_t sectors) {
+  DRESULT res = RES_OK;
+  for (uint32_t i = 0; i < sectors && res == RES_OK; i++) {
+    res = disk_read(0, buf + i * sz_sect, lba + i, 1);
+  }
+  return res;
+}
+
 // End the write that the card driver keeps open for a next chunk. Until then
 // the card refuses other commands, such as the one that asks its size. Some
 // cards tell only now, and only once, that they could not store the data.
@@ -130,7 +140,7 @@ void usb_mass_poll(void) {
   uint32_t sectors = sizeof(chunk_buf) / sz_sect;
   if (sectors > sz_drv - read_ahead_lba) sectors = sz_drv - read_ahead_lba;
   usb_mass_activity_begin();
-  if (disk_read(0, chunk_buf, read_ahead_lba, sectors) == RES_OK) {
+  if (usb_mass_read(chunk_buf, read_ahead_lba, sectors) == RES_OK) {
     chunk_state = CHUNK_READ_AHEAD;
     chunk_lba = read_ahead_lba;
     chunk_sectors = sectors;
@@ -188,7 +198,7 @@ static int32_t usb_mass_read_chunked(uint8_t lun, uint32_t lba, uint32_t offset,
 
   if (remaining >= sz_sect) {
     uint32_t full_sectors = remaining / sz_sect;
-    res = disk_read(0, dst, current_lba, full_sectors);
+    res = usb_mass_read(dst, current_lba, full_sectors);
     if (res != RES_OK) {
       tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x11, 0x00);
       usb_mass_activity_end();
