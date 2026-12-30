@@ -108,6 +108,9 @@ static int appStatus = APP_MODE_SETUP;
 
 // USB Mass Storage ready
 static bool usbMassStorageReady = false;
+
+// USB started: usb_mass_stop() before a reset
+static bool usbInitialized = false;
 static volatile bool pendingDriveACycle = false;
 
 #if defined(_DEBUG) && (_DEBUG != 0)
@@ -350,6 +353,19 @@ static int runOnDemandRtcNtpSync(void) {
   network_deInit();
 
   return (ret < 0) ? -1 : 0;
+}
+
+// On a Pico W this pin is read through the Wi-Fi chip, so not on every pass.
+// An answer that does not come keeps the last one: it must not take the drive
+// away.
+static bool usbCablePresent(void) {
+  static bool present = false;
+  static absolute_time_t nextRead = {0};
+  if (time_reached(nextRead)) {
+    nextRead = make_timeout_time_ms(USB_CABLE_READ_MS);
+    (void)cyw43_gpio_get(&cyw43_state, CYW43_WL_GPIO_VBUS_PIN, &present);
+  }
+  return present;
 }
 
 static void finishAppLoop(void) {
@@ -1244,7 +1260,14 @@ static void handleSelectShortPress(void) {
     return;
   }
 
+  // The card does not answer after the reset if a write is left open
+  if (usbInitialized) usb_mass_stop();
   reset_device();
+}
+
+static void handleSelectLongPress(void) {
+  if (usbInitialized) usb_mass_stop();
+  reset_deviceAndEraseFlash();
 }
 
 static enum navStatus __not_in_flash_func(navigate_directory)(
@@ -2286,7 +2309,7 @@ void __not_in_flash_func(emul_start)() {
   // Long press: reset the device and erase the flash.
   select_configure();
   select_setResetCallback(handleSelectShortPress);
-  select_setLongResetCallback(reset_deviceAndEraseFlash);
+  select_setLongResetCallback(handleSelectLongPress);
 
   // 6. Init the sd card
   // Most of the apps or microfirmwares will need to read and write files
@@ -2437,7 +2460,6 @@ void __not_in_flash_func(emul_start)() {
   // For testing purposes, this app only shows commands to manage the
   // settings
   DPRINTF("Start the app loop here\n");
-  bool usbInitialized = false;         // USB not initialized yet
   bool usbMassStorageMounted = false;  // USB mass storage not mounted
 
   // Debug builds only: serve the SWD mailbox of tools/dev/swd.py
@@ -2500,7 +2522,8 @@ void __not_in_flash_func(emul_start)() {
         if (!usbMassStorageMounted) {
           // Disconnect the USB mass storage
           DPRINTF("Disconnecting the USB mass storage...\n");
-          tud_disconnect();
+          if (usbInitialized) usb_mass_stop();
+          usbInitialized = false;
         }
 
         // Force disconnect the USB mass storage
@@ -2599,7 +2622,8 @@ void __not_in_flash_func(emul_start)() {
         break;
       }
       case APP_MODE_SETUP: {
-        if (cyw43_arch_gpio_get(CYW43_WL_GPIO_VBUS_PIN) && (!usbInitialized)) {
+        bool usbCable = usbCablePresent();
+        if (usbCable && (!usbInitialized)) {
           DPRINTF("USB VBUS is high, starting USB mass storage...\n");
           usbInitialized = usb_mass_init();
           if (usbInitialized) {
@@ -2607,12 +2631,17 @@ void __not_in_flash_func(emul_start)() {
           } else {
             DPRINTF("ERROR: USB mass storage initialization failed\n");
           }
+        } else if (!usbCable && usbInitialized) {
+          DPRINTF("USB VBUS is low, stopping USB mass storage...\n");
+          usb_mass_stop();
+          usbInitialized = false;
         }
         if (usbInitialized) {
           // tinyusb device task
           tud_task();
           usb_mass_poll();
-
+        }
+        if (usbInitialized || usbMassStorageMounted) {
           usbMassStorageMounted = usb_mass_get_mounted();
           // Show on screen the change in the status of the USB mass storage
           if (usbMassStorageReady != usbMassStorageMounted) {
@@ -2623,6 +2652,11 @@ void __not_in_flash_func(emul_start)() {
           if (usbMassStorageReady) {
             haltCountdown = true;
           }
+        }
+        if (usb_mass_card_changed()) {
+          // FatFs remembers sectors of the card, and would write them back over
+          // what the computer changed. A file open now ends with an error.
+          f_mount(&fsys, "0:", 0);  // read again at the next use
         }
 
         // Check remote commands
@@ -2651,6 +2685,9 @@ void __not_in_flash_func(emul_start)() {
       }
     }
   }
+
+  // Booster finds no card if a write is left open
+  if (usbInitialized) usb_mass_stop();
 
   finishAppLoop();
 }

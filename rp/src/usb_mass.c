@@ -8,6 +8,8 @@
 
 #include "include/usb_mass.h"
 
+#include "hw_config.h"
+
 static DWORD sz_drv;
 static DWORD sz_sect = 0;
 static BYTE msc_sector_buf[FF_MAX_SS];
@@ -39,9 +41,16 @@ static bool read_ahead_wanted = false;
 static uint32_t read_ahead_lba;
 // A parked write that failed was already acknowledged to the host, so the
 // failure can only be reported later. From then on every write and cache sync
-// fails until the device is connected again, so the host cannot carry on as if
-// the data had been stored.
+// fails until USB starts again, with the next cable, so the host cannot carry
+// on as if the data had been stored.
 static bool write_failed = false;
+// The card driver may still have the last write open, and since when
+#define USB_MASS_WRITE_IDLE_US 200000
+static bool write_open = false;
+static uint32_t write_open_at;
+static uint32_t write_next;  // the sector after it
+// The computer has written to the card since the app last mounted it
+static bool host_wrote = false;
 
 static void usb_mass_activity_begin(void) {
 #ifdef BLINK_H
@@ -70,11 +79,38 @@ static bool usb_mass_chunk_aligned(uint32_t offset, uint32_t bufsize) {
          bufsize <= sizeof(chunk_buf);
 }
 
+// Sector by sector: a read of several sectors ends with the card's stop
+// command (CMD12), and a card can stay busy for good after one.
+static DRESULT usb_mass_read(uint8_t *buf, uint32_t lba, uint32_t sectors) {
+  DRESULT res = RES_OK;
+  for (uint32_t i = 0; i < sectors && res == RES_OK; i++) {
+    res = disk_read(0, buf + i * sz_sect, lba + i, 1);
+  }
+  return res;
+}
+
+// End the write that the card driver keeps open for a next chunk. Until then
+// the card refuses other commands, such as the one that asks its size. Some
+// cards tell only now, and only once, that they could not store the data.
+// disk_ioctl(CTRL_SYNC) hides that answer: ask the card driver itself.
+static void usb_mass_end_write(void) {
+  write_open = false;
+  sd_card_t *card = sd_get_by_num(0);
+  if (card->sync(card) != SD_BLOCK_DEVICE_ERROR_NONE) write_failed = true;
+}
+
 // Write the parked chunk, if any. Returns false once a parked write has failed.
 static bool usb_mass_flush(void) {
   if (chunk_state == CHUNK_WRITE_PENDING) {
     chunk_state = CHUNK_EMPTY;
-    if (disk_write(0, chunk_buf, chunk_lba, chunk_sectors) != RES_OK) {
+    // For a write elsewhere the driver ends the open one too, but it takes the
+    // card's answer as a reason to try again, and says that all is well
+    if (write_open && chunk_lba != write_next) usb_mass_end_write();
+    write_next = chunk_lba + chunk_sectors;
+    DRESULT dr = disk_write(0, chunk_buf, chunk_lba, chunk_sectors);
+    write_open = true;
+    write_open_at = time_us_32();
+    if (dr != RES_OK) {
       DPRINTF("ERROR: deferred write of %lu sectors at %lu failed\n",
               (unsigned long)chunk_sectors, (unsigned long)chunk_lba);
       write_failed = true;
@@ -83,8 +119,20 @@ static bool usb_mass_flush(void) {
   return !write_failed;
 }
 
+// Nothing of the host's left on the way, and the card's word that it is stored.
+static bool usb_mass_sync(void) {
+  usb_mass_flush();
+  usb_mass_end_write();
+  return !write_failed;
+}
+
 void usb_mass_poll(void) {
   usb_mass_flush();
+  // A card left with a write open does not answer after a reset of the board,
+  // only after a power cycle: don't leave it so when the host stops writing
+  if (write_open && time_us_32() - write_open_at > USB_MASS_WRITE_IDLE_US) {
+    usb_mass_sync();
+  }
   if (!read_ahead_wanted) return;
   read_ahead_wanted = false;
   if (read_ahead_lba >= sz_drv) return;
@@ -92,7 +140,7 @@ void usb_mass_poll(void) {
   uint32_t sectors = sizeof(chunk_buf) / sz_sect;
   if (sectors > sz_drv - read_ahead_lba) sectors = sz_drv - read_ahead_lba;
   usb_mass_activity_begin();
-  if (disk_read(0, chunk_buf, read_ahead_lba, sectors) == RES_OK) {
+  if (usb_mass_read(chunk_buf, read_ahead_lba, sectors) == RES_OK) {
     chunk_state = CHUNK_READ_AHEAD;
     chunk_lba = read_ahead_lba;
     chunk_sectors = sectors;
@@ -109,6 +157,8 @@ static int32_t usb_mass_read_chunked(uint8_t lun, uint32_t lba, uint32_t offset,
 
   usb_mass_activity_begin();
   usb_mass_flush();
+  // The read would end the open write, and take the card's answer to it
+  if (write_open) usb_mass_end_write();
 
   if (usb_mass_chunk_aligned(offset, bufsize)) {
     uint32_t first = lba + (offset / sz_sect);
@@ -148,7 +198,7 @@ static int32_t usb_mass_read_chunked(uint8_t lun, uint32_t lba, uint32_t offset,
 
   if (remaining >= sz_sect) {
     uint32_t full_sectors = remaining / sz_sect;
-    res = disk_read(0, dst, current_lba, full_sectors);
+    res = usb_mass_read(dst, current_lba, full_sectors);
     if (res != RES_OK) {
       tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x11, 0x00);
       usb_mass_activity_end();
@@ -186,14 +236,21 @@ static int32_t usb_mass_write_chunked(uint8_t lun, uint32_t lba,
   }
 
   usb_mass_activity_begin();
-  if (!usb_mass_flush()) {
+  // The driver always refuses to write the card's last sector. Not parked, it
+  // fails that write only, and not every later one: the card is healthy
+  bool last = lba + (offset + bufsize + sz_sect - 1) / sz_sect >= sz_drv;
+  bool park = !last && usb_mass_chunk_aligned(offset, bufsize);
+  usb_mass_flush();
+  if (!park && write_open) usb_mass_end_write();
+  if (write_failed) {
     tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x0C, 0x00);
     return -1;
   }
   chunk_state = CHUNK_EMPTY;
   read_ahead_wanted = false;
+  host_wrote = true;
 
-  if (usb_mass_chunk_aligned(offset, bufsize)) {
+  if (park) {
     // TinyUSB reuses its buffer for the next chunk as soon as this returns.
     memcpy(chunk_buf, buffer, bufsize);
     chunk_state = CHUNK_WRITE_PENDING;
@@ -269,6 +326,12 @@ static int32_t usb_mass_write_chunked(uint8_t lun, uint32_t lba,
 
 bool usb_mass_get_mounted(void) { return mounted && !ejected; }
 
+bool usb_mass_card_changed(void) {
+  if (!host_wrote || usb_mass_get_mounted()) return false;
+  host_wrote = false;
+  return true;
+}
+
 bool usb_mass_init() {
   DPRINTF("CFG_TUD_MAX_SPEED: %d\n", CFG_TUD_MAX_SPEED);
   return usb_mass_start();
@@ -282,6 +345,8 @@ bool usb_mass_start(void) {
   chunk_state = CHUNK_EMPTY;
   read_ahead_wanted = false;
   write_failed = false;
+  // With every drive turned off nothing has started the card driver yet
+  disk_initialize(0);
   // init device stack on configured roothub port
   bool ok = tud_init(BOARD_TUD_RHPORT);
   if (!ok) {
@@ -297,6 +362,14 @@ bool usb_mass_start(void) {
   return ok;
 }
 
+void usb_mass_stop(void) {
+  usb_mass_sync();
+  mounted = false;
+  // tud_disconnect() is not enough: tud_init() does nothing while TinyUSB
+  // believes that it is running, and the next cable would find no drive
+  tud_deinit(BOARD_TUD_RHPORT);
+}
+
 //--------------------------------------------------------------------+
 // Device callbacks
 //--------------------------------------------------------------------+
@@ -305,7 +378,6 @@ bool usb_mass_start(void) {
 void tud_mount_cb(void) {
   DPRINTF("Device mounted\n");
   mounted = true;
-  write_failed = false;
 }
 
 // Invoked when device is unmounted
@@ -373,8 +445,13 @@ void __not_in_flash_func(tud_msc_capacity_cb)(uint8_t lun,
   (void)lun;
 
   DPRINTF("Capacity\n");
+  *block_count = 0;  // no card, for TinyUSB, unless it answers
+  *block_size = 0;
   BYTE pdrv = 0;
-  DRESULT dr = disk_ioctl(pdrv, GET_SECTOR_COUNT, &sz_drv);
+  usb_mass_sync();
+  LBA_t sectors = 0;  // 64 bits: sz_drv has no room for it
+  DRESULT dr = disk_ioctl(pdrv, GET_SECTOR_COUNT, &sectors);
+  sz_drv = (DWORD)sectors;
   if (dr != RES_OK) {
     DPRINTF("disk_ioctl GET_SECTOR_COUNT failed: %d\n", dr);
     return;
@@ -414,7 +491,7 @@ bool __not_in_flash_func(tud_msc_start_stop_cb)(uint8_t lun,
     } else {
       // unload disk storage
       DPRINTF("UNLOAD DISK STORAGE\n");
-      if (!usb_mass_flush()) {
+      if (!usb_mass_sync()) {
         tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x0C, 0x00);
         return false;
       }
@@ -463,7 +540,7 @@ int32_t tud_msc_scsi_cb(uint8_t lun, uint8_t const scsi_cmd[16], void *buffer,
       resplen = 0;
       break;
     case USB_MASS_SCSI_SYNCHRONIZE_CACHE:
-      if (usb_mass_flush()) {
+      if (usb_mass_sync()) {
         resplen = 0;
       } else {
         tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x0C, 0x00);

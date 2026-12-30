@@ -32,9 +32,14 @@
 // Init USB Mass storage device
 bool usb_mass_init(void);
 bool usb_mass_start(void);
+// Ends the card's open write and stops USB; usb_mass_init() starts it again.
+void usb_mass_stop(void);
 // True while a host has the card mounted; false again once the host ejects it,
 // even if the cable stays connected.
 bool usb_mass_get_mounted(void);
+// True once, when a computer that wrote to the card has let it go: mount the
+// card again, because FatFs remembers sectors that have changed.
+bool usb_mass_card_changed(void);
 // Call right after every tud_task(): writes the chunk the host just sent and
 // reads ahead the next one, while USB transfers in the background.
 void usb_mass_poll(void);
