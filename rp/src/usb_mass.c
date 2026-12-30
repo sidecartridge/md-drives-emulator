@@ -41,13 +41,14 @@ static bool read_ahead_wanted = false;
 static uint32_t read_ahead_lba;
 // A parked write that failed was already acknowledged to the host, so the
 // failure can only be reported later. From then on every write and cache sync
-// fails until the device is connected again, so the host cannot carry on as if
-// the data had been stored.
+// fails until USB starts again, with the next cable, so the host cannot carry
+// on as if the data had been stored.
 static bool write_failed = false;
 // The card driver may still have the last write open, and since when
 #define USB_MASS_WRITE_IDLE_US 200000
 static bool write_open = false;
 static uint32_t write_open_at;
+static uint32_t write_next;  // the sector after it
 // The computer has written to the card since the app last mounted it
 static bool host_wrote = false;
 
@@ -78,10 +79,24 @@ static bool usb_mass_chunk_aligned(uint32_t offset, uint32_t bufsize) {
          bufsize <= sizeof(chunk_buf);
 }
 
+// End the write that the card driver keeps open for a next chunk. Until then
+// the card refuses other commands, such as the one that asks its size. Some
+// cards tell only now, and only once, that they could not store the data.
+// disk_ioctl(CTRL_SYNC) hides that answer: ask the card driver itself.
+static void usb_mass_end_write(void) {
+  write_open = false;
+  sd_card_t *card = sd_get_by_num(0);
+  if (card->sync(card) != SD_BLOCK_DEVICE_ERROR_NONE) write_failed = true;
+}
+
 // Write the parked chunk, if any. Returns false once a parked write has failed.
 static bool usb_mass_flush(void) {
   if (chunk_state == CHUNK_WRITE_PENDING) {
     chunk_state = CHUNK_EMPTY;
+    // For a write elsewhere the driver ends the open one too, but it takes the
+    // card's answer as a reason to try again, and says that all is well
+    if (write_open && chunk_lba != write_next) usb_mass_end_write();
+    write_next = chunk_lba + chunk_sectors;
     DRESULT dr = disk_write(0, chunk_buf, chunk_lba, chunk_sectors);
     write_open = true;
     write_open_at = time_us_32();
@@ -94,16 +109,10 @@ static bool usb_mass_flush(void) {
   return !write_failed;
 }
 
-// Nothing of the host's left on the way: the parked chunk goes to the card, and
-// the card driver ends the write that it keeps open for a next chunk. Until
-// then the card refuses other commands, such as the one that asks its size.
-// Some cards tell only now, and only once, that they could not store the data.
-// disk_ioctl(CTRL_SYNC) hides that answer: ask the card driver itself.
+// Nothing of the host's left on the way, and the card's word that it is stored.
 static bool usb_mass_sync(void) {
   usb_mass_flush();
-  write_open = false;
-  sd_card_t *card = sd_get_by_num(0);
-  if (card->sync(card) != SD_BLOCK_DEVICE_ERROR_NONE) write_failed = true;
+  usb_mass_end_write();
   return !write_failed;
 }
 
@@ -139,7 +148,7 @@ static int32_t usb_mass_read_chunked(uint8_t lun, uint32_t lba, uint32_t offset,
   usb_mass_activity_begin();
   usb_mass_flush();
   // The read would end the open write, and take the card's answer to it
-  if (write_open) usb_mass_sync();
+  if (write_open) usb_mass_end_write();
 
   if (usb_mass_chunk_aligned(offset, bufsize)) {
     uint32_t first = lba + (offset / sz_sect);
@@ -217,7 +226,13 @@ static int32_t usb_mass_write_chunked(uint8_t lun, uint32_t lba,
   }
 
   usb_mass_activity_begin();
-  if (!usb_mass_flush()) {
+  // The driver always refuses to write the card's last sector. Not parked, it
+  // fails that write only, and not every later one: the card is healthy
+  bool last = lba + (offset + bufsize + sz_sect - 1) / sz_sect >= sz_drv;
+  bool park = !last && usb_mass_chunk_aligned(offset, bufsize);
+  usb_mass_flush();
+  if (!park && write_open) usb_mass_end_write();
+  if (write_failed) {
     tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x0C, 0x00);
     return -1;
   }
@@ -225,7 +240,7 @@ static int32_t usb_mass_write_chunked(uint8_t lun, uint32_t lba,
   read_ahead_wanted = false;
   host_wrote = true;
 
-  if (usb_mass_chunk_aligned(offset, bufsize)) {
+  if (park) {
     // TinyUSB reuses its buffer for the next chunk as soon as this returns.
     memcpy(chunk_buf, buffer, bufsize);
     chunk_state = CHUNK_WRITE_PENDING;
@@ -353,7 +368,6 @@ void usb_mass_stop(void) {
 void tud_mount_cb(void) {
   DPRINTF("Device mounted\n");
   mounted = true;
-  write_failed = false;
 }
 
 // Invoked when device is unmounted
