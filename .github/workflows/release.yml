@@ -12,6 +12,8 @@ permissions:
 jobs:
   build:
     runs-on: ${{ matrix.os }}
+    outputs:
+      s3: ${{ steps.s3.outcome }}
     env:
       STCMD_NO_TTY: 1
     strategy:
@@ -84,6 +86,7 @@ jobs:
         make_latest: true
 
     - name: Upload artifacts to S3
+      id: s3
       env:
         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -104,4 +107,13 @@ jobs:
             s3.upload_file(local_path, bucket_name, s3_path)
         EOF
 
-  
+  # Booster's list of apps, rebuilt now that this version is uploaded.
+  apps-list:
+    needs: build
+    if: needs.build.outputs.s3 == 'success'
+    permissions:
+      contents: read
+    uses: sidecartridge/md-appsbuilder/.github/workflows/nightly.yml@main
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
